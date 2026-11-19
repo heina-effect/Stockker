@@ -31,7 +31,8 @@ export const OVERNIGHT_CRITERIA = {
     bigCandleVolumeMultiple: 2, // 장대양봉 거래량 ≥ 직전 20일 평균 × 이 값
     contractionRatio: 0.5, // 조정기 거래량·변동폭이 장대양봉의 이 비율 이하
   },
-  // 공격형: 주 필터 중 정배열은 통과, 신선도 미달이거나 거래량비가 이 구간
+  // 공격형: 정배열 통과 + 정석 조건 중 정확히 하나만 미달 — 2026-11-18 부터 한 가지만 미달 규칙.
+  //   (거래량 ≥ minVolumeRatio & 신선도 미달) 또는 (신선도 충족 & 거래량비가 이 구간). 둘 다 미달이면 제외.
   aggressiveVolumeRatio: { min: 150, max: 200 },
 } as const;
 

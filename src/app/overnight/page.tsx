@@ -673,7 +673,7 @@ function ScreeningPipelineGuide() {
     ],
     [
       "분류",
-      `정석 = 주 필터 + 테마 신선도 통과 / 공격형 = 정배열 통과, 테마 신선도 미달 또는 거래량 ${C.aggressiveVolumeRatio.min}~${C.aggressiveVolumeRatio.max}% / 나머지는 제외 탭. 이력 ${C.main.minHistoryBars}봉 미만은 분석 보류. 윗꼬리 비율은 2026-11-13 부터 판정에 쓰지 않고 참고값으로만 표시`,
+      `정석 = 주 필터 + 테마 신선도 통과 / 공격형 = 정배열 통과, 정석 조건 중 하나만 미달(테마 신선도만 미달, 또는 거래량만 ${C.aggressiveVolumeRatio.min}~${C.aggressiveVolumeRatio.max}%) / 둘 다 미달이면 제외 탭. 이력 ${C.main.minHistoryBars}봉 미만은 분석 보류. 윗꼬리 비율은 2026-11-13 부터 판정에 쓰지 않고 참고값으로만 표시`,
     ],
   ];
   return (

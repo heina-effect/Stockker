@@ -639,6 +639,11 @@ async function runScreening(req: Request, scope: CacheScope) {
       // 3버킷 분류 판단
       const is1stStagePass = isDailyAligned && isWeeklyAligned && isVolumeSpike && !isExcluded;
       const isFreshnessPass = freshnessCount >= C.freshness.minPass;
+      // 공격형은 정석 조건(거래량 ≥ minVolumeRatio, 신선도 ≥ minPass) 중 정확히 하나만 미달일 때다(2026-11-18).
+      // 예전 OR 식은 신선도가 미달이면 거래량 하한이 없어 둘 다 미달인 건도 들어왔다.
+      const aggressiveByFreshness = isVolumeSpike && !isFreshnessPass; // 거래량 충족, 신선도만 미달
+      const aggressiveByVolume =
+        isFreshnessPass && volumeRatio >= C.aggressiveVolumeRatio.min && volumeRatio < C.aggressiveVolumeRatio.max; // 신선도 충족, 거래량만 완화
       const weightSuggestion = reduceWeight ? 0.5 : 1.0;
 
       const normalReasons = [
@@ -683,7 +688,7 @@ async function runScreening(req: Request, scope: CacheScope) {
           reasons: normalReasons,
           metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume }
         });
-      } else if (!isExcluded && (isDailyAligned && isWeeklyAligned) && (freshnessCount < C.freshness.minPass || (volumeRatio >= C.aggressiveVolumeRatio.min && volumeRatio < C.aggressiveVolumeRatio.max))) {
+      } else if (!isExcluded && isDailyAligned && isWeeklyAligned && (aggressiveByFreshness || aggressiveByVolume)) {
         aggressiveBucket.push({
           symbol,
           name,
@@ -697,7 +702,9 @@ async function runScreening(req: Request, scope: CacheScope) {
           metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume }
         });
       } else {
-        const finalExclReasons = reasons.length > 0 ? reasons : ["1단계 또는 2단계 테마 신선도 조건 미달"];
+        // 신선도 미달은 reasons 에 따로 쌓이지 않아, 다른 사유가 있으면 빠졌다. 제외로 갈 때만 적는다(2026-11-18).
+        const exclReasons = isFreshnessPass ? reasons : [...reasons, `테마 신선도 ${freshnessCount}/${C.freshness.minPass} 미달`];
+        const finalExclReasons = exclReasons.length > 0 ? exclReasons : ["1단계 또는 2단계 테마 신선도 조건 미달"];
         excludeBucket.push({
           symbol,
           name,
