@@ -11,7 +11,9 @@ export const OVERNIGHT_CRITERIA = {
   primary: {
     minChangeRate: 3, // 등락률 이상(%)
     minTradingValue: 1_000_000_000, // 거래대금 이상(원)
-    maxTargets: 8,
+    // 2026-11-19 결정, 26-2 근거: 8 → 20. 수익률을 보지 않고 정했다(표본 속도를 올리기 위한 범위 확대).
+    // 15:41 시작 기준 예상 종료 15:46 전후로 저장 창(16:00) 안이다. 2026-11-20 저장분부터 적용.
+    maxTargets: 20,
   },
   // 주 필터
   main: {

@@ -27,6 +27,7 @@ import { QUANT_SIGNAL_CRITERIA } from "@/server/screening/quant-signal";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { isRateLimitError, withRateLimitRetry } from "@/server/screening/rate-limit-retry";
 import { AGGRESSIVE_REASON_PREFIX, OVERNIGHT_CRITERIA as C } from "@/lib/screening/overnight-criteria";
+import { summarizeUniverse } from "@/lib/screening/universe";
 import { indexDayChange, type IndexDayChange } from "@/app/overnight/market-state";
 import { OVERNIGHT_DISCLAIMER } from "@/lib/screening/saved-result";
 
@@ -302,6 +303,7 @@ async function runScreening(req: Request, scope: CacheScope) {
     //    Phase 38에서 일봉/주봉도 페이지네이션(종목당 일봉 2 + 주봉 2 + 상세 1 = 최대 5호출)
     //    되면서 호출량이 늘었으므로, cold-start(캐시 미스) 타임아웃/Rate Limit 방지를 위해
     //    12 → 8로 축소. 캐시가 채워지면 당일 재호출은 거의 발생하지 않는다.
+    //    2026-11-19 8 → 20(C.primary.maxTargets). 종목당 5호출 ≈ 1.8s, 궤적 갱신까지 15:46 전후 종료 예상(26-2).
     const MAX_TARGET_STOCKS = C.primary.maxTargets;
     const targetStocks: any[] = primaryCandidates.slice(0, MAX_TARGET_STOCKS);
     // 후보가 8개 미만이면 나머지도 회전율 높은 순으로 채운다. 단 하락종목 가드 적용
@@ -322,6 +324,12 @@ async function runScreening(req: Request, scope: CacheScope) {
     if (typeof window === "undefined" && process.env.NODE_ENV === "development") {
       console.log(`[Overnight API debug] Volume rank total: ${volumeRank.length} | Pure stocks: ${pureStocks.length} | Target stocks (max ${MAX_TARGET_STOCKS}): ${targetStocks.length}`);
     }
+    // 유니버스가 어디서 줄었는지 남긴다(2026-11-19). 버려진 종목은 DB 에 행이 없어 이 줄이 유일한 기록이다.
+    // 1차 후보 ⊂ 등락률 ≥ 0 이므로 M = P + F + D, 분석 L = min(상한, P + F), 상한 탈락 C = P + F − L → M = L + D + C.
+    const universe = summarizeUniverse(pureStocks, primaryCandidates, targetStocks.length);
+    console.log(
+      `[Overnight API] Universe — Pure M=${universe.pure} | 1차 후보(${C.primary.minChangeRate}%·${C.primary.minTradingValue / 100_000_000}억) P=${universe.primary} | 채움 후보(등락률≥0) F=${universe.fill} | 등락률<0 탈락 D=${universe.negative} | 상한 탈락 C=${universe.overCap} | 분석 L=${universe.analyzed} (상한 ${MAX_TARGET_STOCKS})`
+    );
 
     normalBucket = [];
     aggressiveBucket = [];

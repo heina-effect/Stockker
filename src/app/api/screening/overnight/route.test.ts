@@ -708,6 +708,69 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
     });
   });
 
+  // 2026-11-19 분석 상한 8 → 20, 단계별 수 로그
+  describe("분석 상한 20 과 유니버스 로그", () => {
+    const stock = (i: number, changeRate: number, tradingValue: number, volTnrt: number) => ({
+      mksc_shrn_iscd: String(100000 + i), hts_kor_isnm: `종목${i}`, stck_prpr: "10000",
+      prdy_ctrt: String(changeRate), acml_tr_pbmn: String(tradingValue), vol_tnrt: String(volTnrt),
+    });
+    const analyzedSymbols = (b: any) =>
+      [...b.results.normal, ...b.results.aggressive, ...b.results.exclude].map((s: any) => s.symbol);
+    const universeLine = () =>
+      (console.log as unknown as { mock: { calls: unknown[][] } }).mock.calls.map((c) => String(c[0])).find((l) => l.includes("Universe —"))!;
+    const num = (line: string, key: string) => Number(line.match(new RegExp(`${key}=(\\d+)`))![1]);
+
+    it("1차 후보를 먼저 넣고 등락률 ≥ 0 으로 채워 20개까지 분석하며, 등락률 < 0 은 넣지 않는다", async () => {
+      h.stockDaily.mockResolvedValue(makeCandles({}));
+      const primary = Array.from({ length: 12 }, (_, i) => stock(i, 5, 2_000_000_000, 50 - i)); // 3%·10억 통과
+      const lowValue = Array.from({ length: 2 }, (_, i) => stock(20 + i, 5, 500_000_000, 99)); // 10억 미달 → 채움 후보
+      const flat = Array.from({ length: 10 }, (_, i) => stock(30 + i, 1, 2_000_000_000, 30 - i)); // 등락률 1% → 채움 후보
+      const negative = Array.from({ length: 4 }, (_, i) => stock(40 + i, -2, 2_000_000_000, 100)); // 회전율이 높아도 제외
+      h.volumeRank.mockResolvedValue([...negative, ...flat, ...lowValue, ...primary]);
+      const r = await call();
+      const got = analyzedSymbols(r.body);
+      expect(got).toHaveLength(20);
+      for (const s of primary) expect(got).toContain(s.mksc_shrn_iscd);
+      for (const s of negative) expect(got).not.toContain(s.mksc_shrn_iscd);
+      // 채움은 회전율 순 — 10억 미달 2개(99), 등락률 1% 상위 6개(30~25)
+      for (const s of [...lowValue, ...flat.slice(0, 6)]) expect(got).toContain(s.mksc_shrn_iscd);
+      for (const s of flat.slice(6)) expect(got).not.toContain(s.mksc_shrn_iscd);
+
+      const line = universeLine();
+      expect(line).toContain("(상한 20)");
+      expect([num(line, "M"), num(line, "P"), num(line, "F"), num(line, "D"), num(line, "C"), num(line, "L")]).toEqual([28, 12, 12, 4, 4, 20]);
+      expect(num(line, "M")).toBe(num(line, "L") + num(line, "D") + num(line, "C"));
+    });
+
+    it("1차 후보가 상한을 넘으면 회전율 순으로 20개만 넣고 채우지 않는다", async () => {
+      h.stockDaily.mockResolvedValue(makeCandles({}));
+      const primary = Array.from({ length: 23 }, (_, i) => stock(i, 5, 2_000_000_000, 100 - i));
+      const flat = [stock(50, 1, 2_000_000_000, 999)];
+      h.volumeRank.mockResolvedValue([...flat, ...primary]);
+      const r = await call();
+      const got = analyzedSymbols(r.body);
+      expect(got).toHaveLength(20);
+      expect(got).not.toContain(flat[0].mksc_shrn_iscd);
+      for (const s of primary.slice(20)) expect(got).not.toContain(s.mksc_shrn_iscd);
+      const line = universeLine();
+      expect([num(line, "M"), num(line, "P"), num(line, "F"), num(line, "D"), num(line, "C"), num(line, "L")]).toEqual([24, 23, 1, 0, 4, 20]);
+      expect(num(line, "M")).toBe(num(line, "L") + num(line, "D") + num(line, "C"));
+    });
+
+    it("상한에 못 미치면 상한 탈락은 0 이고 M = L + D 다", async () => {
+      h.stockDaily.mockResolvedValue(makeCandles({}));
+      h.volumeRank.mockResolvedValue([
+        ...Array.from({ length: 3 }, (_, i) => stock(i, 5, 2_000_000_000, 10)),
+        ...Array.from({ length: 2 }, (_, i) => stock(10 + i, 0, 2_000_000_000, 10)), // 등락률 0 은 채움 대상
+        ...Array.from({ length: 5 }, (_, i) => stock(20 + i, -1, 2_000_000_000, 10)),
+      ]);
+      const r = await call();
+      expect(analyzedSymbols(r.body)).toHaveLength(5);
+      const line = universeLine();
+      expect([num(line, "M"), num(line, "P"), num(line, "F"), num(line, "D"), num(line, "C"), num(line, "L")]).toEqual([10, 3, 2, 5, 0, 5]);
+    });
+  });
+
   it("정배열이 아니면 윗꼬리와 무관하게 제외다", async () => {
     h.stockDaily.mockResolvedValue(makeCandles({ tailPct: 1 }).map((c) => ({ ...c, stck_clpr: "10000" })));
     const r = await call();
