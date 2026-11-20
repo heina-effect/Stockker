@@ -37,11 +37,14 @@
     - 2026-11-16: normal 0건 / aggressive 0건 / exclude 5건, 누적 normal+aggressive 0
     - 2026-11-17: normal 0건 / aggressive 0건 / exclude 3건, 누적 normal+aggressive 0
     - 2026-11-18: normal 0건 / aggressive 1건(지니언스, 재포착) / exclude 7건, 누적 normal+aggressive 1
+    - 2026-11-19: normal 0건 / aggressive 0건 / exclude 8건, 누적 normal+aggressive 1 (수능일, 28로 교정)
+    - 2026-11-20: normal 0건 / aggressive 0건 / exclude 2건, 누적 normal+aggressive 1 (코스닥 −5.71%, Universe M12 P3 F0 D9 C0 L3 — 등락률<0 가드가 병목, 상한 탈락 0)
 - **정석·공격형 0건 지속 트리거** (2026-11-18 고정)
   - **정석·공격형 0건이 10거래일 연속이면 정배열 통과율을 다시 본다.** 2026-11-16 부터 세어 10거래일째는 2026-11-27 이다
   - 근거: 하드 제외가 없는 후보는 거래일당 0.44건이었다(12 조사). 10거래일이 전부 0건일 확률은 약 1.2%다. 그보다 길게 0건이면 이 추정이 틀린 것이다
   - 11-16·11-17 은 코스닥이 각각 −4.86%·−2.34% 인 하락장이었고, 분석 대상도 5개·3개로 적었다. 두 날만으로는 판단하지 않는다
 - **2026-11-20 저장분부터 분석 상한 20. 이전 표본과 유니버스 폭이 다름** (2026-11-19 결정, 26-2 근거, 수익률을 보지 않고 정함)
+- **2026-11-19(수능일, 정규장 10:00~16:30) 저장분 교정(28, 2026-11-20 16:02 실행)**: 15:41 정기 실행이 장중 값으로 저장돼 16:40 정규장 종가 스냅샷(`~/stockker-logs/suneung-20261119/regular-close.json`)으로 바꿨다. 궤적 211행 OHLCV·return_from_entry(208행 변경), day0 8행 지표, items 8행(entry_close·change_rate·tail_ratio·volume_ratio·turnover_rate·rsi14). 재판정 8건 모두 exclude 유지. `quant_signal_judgments` 8행은 append-only 트리거(017)로 교정하지 않았다 — 15:41 판정값 그대로다. 백업은 `backup-before-28.json`
 
 ### 사용자 확인 대기
 
