@@ -44,7 +44,7 @@
   - 근거: 하드 제외가 없는 후보는 거래일당 0.44건이었다(12 조사). 10거래일이 전부 0건일 확률은 약 1.2%다. 그보다 길게 0건이면 이 추정이 틀린 것이다
   - 11-16·11-17 은 코스닥이 각각 −4.86%·−2.34% 인 하락장이었고, 분석 대상도 5개·3개로 적었다. 두 날만으로는 판단하지 않는다
 - **2026-11-20 저장분부터 분석 상한 20. 이전 표본과 유니버스 폭이 다름** (2026-11-19 결정, 26-2 근거, 수익률을 보지 않고 정함)
-- **2026-11-19(수능일, 정규장 10:00~16:30) 저장분 교정(28, 2026-11-20 16:02 실행)**: 15:41 정기 실행이 장중 값으로 저장돼 16:40 정규장 종가 스냅샷(`~/stockker-logs/suneung-20261119/regular-close.json`)으로 바꿨다. 궤적 211행 OHLCV·return_from_entry(208행 변경), day0 8행 지표, items 8행(entry_close·change_rate·tail_ratio·volume_ratio·turnover_rate·rsi14). 재판정 8건 모두 exclude 유지. `quant_signal_judgments` 8행은 append-only 트리거(017)로 교정하지 않았다 — 15:41 판정값 그대로다. 백업은 `backup-before-28.json`
+- **2026-11-19(수능일, 정규장 10:00~16:30) 저장분 교정(28, 2026-11-20 16:02 실행)**: 15:41 정기 실행이 장중 값으로 저장돼 16:40 정규장 종가 스냅샷(`~/stockker-logs/suneung-20261119/regular-close.json`)으로 바꿨다. 궤적 211행 OHLCV·return_from_entry(208행 변경), day0 8행 지표, items 8행(entry_close·change_rate·tail_ratio·volume_ratio·turnover_rate·rsi14). 재판정 8건 모두 exclude 유지. `quant_signal_judgments` 8행은 append-only 트리거(017)로 교정하지 않았다 — 15:41 판정값 그대로다. 백업은 `backup-before-28.json`. 잔여분(30, 2026-11-20 16:44): 사유 재생성 2건(에스와이스틸텍 +20% 사유 제거, 대한광통신 거래량 156.4%), 11/19 발굴 8종목의 11/20 행 return_from_entry 8건, 11/19 non-day0 지표 115행 재계산(112행 변경, `tracking` 이 vol_ratio_20 을 읽어 비우지 않음). 하이브 회전율 사유(2.57%)는 지시 범위 밖이라 남김. 백업 `backup-before-30.json`
 
 ### 사용자 확인 대기
 
