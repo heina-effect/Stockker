@@ -44,6 +44,7 @@ vi.mock("@/server/screening/quant-judgment", async (importActual) => ({
 }));
 vi.mock("@/server/screening/trajectory-update", () => ({ runDailyTrajectoryUpdate: h.trajectory }));
 vi.mock("@/lib/supabase/client", () => ({ getSupabaseAdmin: () => h.supabase }));
+vi.mock("@/server/screening/recapture", () => ({ getRecaptureInfo: async () => ({}) }));
 vi.mock("@/server/screening/entry-invariant", () => ({ warnEntryDay0Mismatches: h.invariant }));
 vi.mock("@/server/screening/rate-limit-retry", () => ({
   withRateLimitRetry: (fn: () => unknown) => fn(),
@@ -555,12 +556,11 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
     expect(r.body.results.exclude).toHaveLength(0);
   });
 
-  it("신선도 미달이면 윗꼬리가 커도 공격형이다", async () => {
-    // 신선도 0, 거래량 300%(≥200) — 신선도 한 가지만 미달
+  it("신선도 0 이어도 윗꼬리가 커도 거래량 ≥200 이면 정석이다(2026-11-23)", async () => {
     const r = await run({ tailPct: 15, bigCandle: false, day0Volume: 3000 });
-    expect(r.body.results.normal).toHaveLength(0);
-    expect(r.body.results.aggressive).toHaveLength(1);
-    expect(r.body.results.aggressive[0].metrics.tailRatio).toBeCloseTo(15, 0);
+    expect(r.body.results.normal).toHaveLength(1);
+    expect(r.body.results.normal[0].metrics.freshnessCount).toBe(0);
+    expect(r.body.results.normal[0].metrics.tailRatio).toBeCloseTo(15, 0);
   });
 
   it("제외 사유에 '윗꼬리 비율 초과'를 쓰지 않는다", async () => {
@@ -589,17 +589,17 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
     vi.clearAllMocks();
     h.upsert.mockResolvedValue({ error: null });
     h.savedInfo.mockResolvedValue(null);
-    await run({ tailPct: 15, bigCandle: false, day0Volume: 3000 }, "?save=1");
+    await run({ tailPct: 15, bigCandle: false, day0Volume: 1700 }, "?save=1");
     const agg = h.save.mock.calls[0][0].items as { classification: string; tailRatio: number | null }[];
     expect(agg).toEqual([expect.objectContaining({ classification: "aggressive" })]);
     expect(agg[0].tailRatio).toBeCloseTo(15, 0);
   });
 
   // 2026-11-13 공격형 근거 — 거시 지표 문구가 정배열 문구를 대신하던 양자택일을 풀었다
-  it("거시 지표 불안정 + 신선도 0 이어도 공격형 근거에 정배열 충족이 남고, 분류 사유는 마지막 줄이다", async () => {
+  it("거시 지표 불안정이어도 공격형 근거에 정배열 충족이 남고, 분류 사유는 마지막 줄이다", async () => {
     // 코스닥 지수가 평평하면 이평선이 같아 정배열이 아니다 → reduceWeight
     h.indexDaily.mockResolvedValue(Array.from({ length: 130 }, (_, i) => ({ stck_bsop_date: String(20261030 - i), bstp_nmix_prpr: "800" })));
-    const r = await run({ tailPct: 15, bigCandle: false, day0Volume: 3000 });
+    const r = await run({ tailPct: 15, bigCandle: false, day0Volume: 1700 });
     expect(r.body.kosdaqState.reduceWeight).toBe(true);
     const s = r.body.results.aggressive[0];
     expect(s.metrics.freshnessCount).toBe(0);
@@ -608,12 +608,13 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
       "주봉·일봉 정배열 충족",
       expect.stringMatching(/^거래량 \d+%$/),
       "윗꼬리 15.0% (참고값, 판정 미사용)",
-      "공격형 사유: 테마 신선도 0/3 미달",
+      "테마 신선도 0/4 (참고값, 판정 미사용)",
+      "공격형 사유: 거래량 증가폭 완화(170%)",
     ]);
   });
 
   it("거시 지표가 정상이면 공격형 첫 줄도 '거시 지표 정상'이다", async () => {
-    const r = await run({ tailPct: 15, bigCandle: false, day0Volume: 3000 });
+    const r = await run({ tailPct: 15, bigCandle: false, day0Volume: 1700 });
     expect(r.body.results.aggressive[0].reasons[0]).toBe("거시 지표 정상");
     expect(r.body.results.aggressive[0].reasons).toContain("주봉·일봉 정배열 충족");
   });
@@ -635,9 +636,10 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
     expect(r.body.kospiState.changeRate).toBeCloseTo(1, 6);
   });
 
-  // 2026-11-18 공격형은 정석 조건(거래량 ≥200%, 신선도 ≥3) 중 정확히 하나만 미달일 때다.
+  // 2026-11-23(35) 신선도를 판정에서 뺐다. 정석 = 정배열 + 거래량 ≥200 + 하드 제외 없음,
+  // 공격형 = 정배열 + 하드 제외 없음 + 거래량 150~200. 신선도는 참고값으로 계산·저장만 한다.
   // 픽스처: 장대양봉이 있으면 신선도 4, 직전 20일 평균 거래량 1450 / 없으면 신선도 0, 평균 1000.
-  describe("공격형은 한 가지만 미달 — 진리표 6칸", () => {
+  describe("분류 진리표 — 신선도 없앤 뒤", () => {
     const cls = (r: { body: any }) => {
       const b = r.body.results;
       const hit = (["normal", "aggressive", "exclude"] as const).filter((k) => b[k].length > 0);
@@ -645,66 +647,72 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
       return { bucket: hit[0], item: b[hit[0]][0] };
     };
     const cells = [
-      { vol: "≥200", fresh: "≥3", opts: { day0Volume: 3000 }, expected: "normal" },
-      { vol: "≥200", fresh: "<3", opts: { day0Volume: 3000, bigCandle: false }, expected: "aggressive" },
-      { vol: "150~200", fresh: "≥3", opts: { day0Volume: 2200 }, expected: "aggressive" },
-      { vol: "150~200", fresh: "<3", opts: { day0Volume: 1700, bigCandle: false }, expected: "exclude" },
-      { vol: "<150", fresh: "≥3", opts: { day0Volume: 1000 }, expected: "exclude" },
-      { vol: "<150", fresh: "<3", opts: { day0Volume: 1000, bigCandle: false }, expected: "exclude" },
+      { vol: "≥200", fresh: 4, opts: { day0Volume: 3000 }, expected: "normal" },
+      { vol: "≥200", fresh: 0, opts: { day0Volume: 3000, bigCandle: false }, expected: "normal" },
+      { vol: "150~200", fresh: 4, opts: { day0Volume: 2200 }, expected: "aggressive" },
+      { vol: "150~200", fresh: 0, opts: { day0Volume: 1700, bigCandle: false }, expected: "aggressive" },
+      { vol: "<150", fresh: 4, opts: { day0Volume: 1000 }, expected: "exclude" },
+      { vol: "<150", fresh: 0, opts: { day0Volume: 1000, bigCandle: false }, expected: "exclude" },
     ] as const;
 
     for (const c of cells) {
-      it(`거래량 ${c.vol} · 신선도 ${c.fresh} → ${c.expected}`, async () => {
+      it(`정배열 · 거래량 ${c.vol} · 신선도 ${c.fresh} → ${c.expected}`, async () => {
         const { bucket, item } = cls(await run({ tailPct: 5, ...c.opts }));
         const v = item.metrics.volumeRatio as number;
-        const f = item.metrics.freshnessCount as number;
         // 픽스처가 의도한 칸에 들어갔는지부터 확인한다
         expect(c.vol === "≥200" ? v >= 200 : c.vol === "150~200" ? v >= 150 && v < 200 : v < 150).toBe(true);
-        expect(c.fresh === "≥3" ? f >= 3 : f < 3).toBe(true);
+        expect(item.metrics.freshnessCount).toBe(c.fresh);
         expect(bucket).toBe(c.expected);
       });
     }
 
-    it("신선도 미달이어도 거래량 50%면 공격형이 아니다", async () => {
-      const { bucket, item } = cls(await run({ tailPct: 5, day0Volume: 500, bigCandle: false }));
-      expect(item.metrics.volumeRatio).toBeCloseTo(50, 0);
+    it("정배열 미달이면 거래량 ≥200 이어도 제외다", async () => {
+      h.stockDaily.mockResolvedValue(makeCandles({ tailPct: 5, day0Volume: 3000 }).map((c) => ({ ...c, stck_clpr: "10000" })));
+      const { bucket, item } = cls(await call());
+      expect(bucket).toBe("exclude");
+      expect(item.reasons.some((x: string) => x.startsWith("정배열 미달"))).toBe(true);
+    });
+
+    it("정배열 미달이면 거래량 150~200 이어도 공격형이 아니다", async () => {
+      h.stockDaily.mockResolvedValue(makeCandles({ tailPct: 5, day0Volume: 1700, bigCandle: false }).map((c) => ({ ...c, stck_clpr: "10000" })));
+      const { bucket } = cls(await call());
       expect(bucket).toBe("exclude");
     });
 
-    it("거래량 <150 은 신선도와 무관하게 제외다 — (<150, ≥3)과 (<150, <3)이 같다", async () => {
-      const a = cls(await run({ tailPct: 5, day0Volume: 1000 }));
-      const b = cls(await run({ tailPct: 5, day0Volume: 1000, bigCandle: false }));
-      expect([a.bucket, b.bucket]).toEqual(["exclude", "exclude"]);
-    });
-
-    it("제외로 가면 신선도 미달을 사유에 적는다", async () => {
-      const { item } = cls(await run({ tailPct: 5, day0Volume: 1700, bigCandle: false }));
-      expect(item.reasons).toContain("테마 신선도 0/3 미달");
-      expect(item.reasons.some((x: string) => x.startsWith("거래량 비율 미달"))).toBe(true);
-      expect(item.reasons).not.toContain("1단계 또는 2단계 테마 신선도 조건 미달");
-    });
-
-    it("하드 제외여도 신선도가 미달이면 사유에 적는다", async () => {
+    it("하드 제외면 거래량 ≥200·신선도 4 여도 제외다", async () => {
       h.stockDetail = async () => ({ vol_tnrt: "1" }); // 회전율 미달
-      const { bucket, item } = cls(await run({ tailPct: 5, day0Volume: 3000, bigCandle: false }));
+      const { bucket, item } = cls(await run({ tailPct: 5, day0Volume: 3000 }));
       expect(bucket).toBe("exclude");
       expect(item.reasons.some((x: string) => x.startsWith("회전율 기준 미달"))).toBe(true);
-      expect(item.reasons).toContain("테마 신선도 0/3 미달");
     });
 
-    it("신선도를 채운 제외에는 신선도 사유가 없다", async () => {
-      const { item } = cls(await run({ tailPct: 5, day0Volume: 1000 }));
-      expect(item.reasons.some((x: string) => x.startsWith("테마 신선도"))).toBe(false);
+    it("하드 제외면 거래량 150~200 이어도 공격형이 아니다", async () => {
+      h.stockDetail = async () => ({ vol_tnrt: "1" });
+      const { bucket } = cls(await run({ tailPct: 5, day0Volume: 1700, bigCandle: false }));
+      expect(bucket).toBe("exclude");
     });
 
-    it("정석·공격형에는 제외용 신선도 사유를 넣지 않는다", async () => {
+    it("제외 사유에 신선도 미달을 적지 않는다", async () => {
+      const { item } = cls(await run({ tailPct: 5, day0Volume: 1000, bigCandle: false }));
+      expect(item.reasons.some((x: string) => x.includes("테마 신선도"))).toBe(false);
+      expect(item.reasons.some((x: string) => x.startsWith("거래량 비율 미달"))).toBe(true);
+    });
+
+    it("정석·공격형 근거에 신선도는 참고값으로만 적고, 공격형 분류 사유는 거래량이다", async () => {
       const n = cls(await run({ tailPct: 5, day0Volume: 3000 }));
-      const a = cls(await run({ tailPct: 5, day0Volume: 3000, bigCandle: false }));
-      expect(n.bucket).toBe("normal");
-      expect(a.bucket).toBe("aggressive");
-      expect(n.item.reasons.some((x: string) => x.startsWith("테마 신선도"))).toBe(false);
-      expect(a.item.reasons.some((x: string) => x.startsWith("테마 신선도"))).toBe(false);
-      expect(a.item.reasons.at(-1)).toBe("공격형 사유: 테마 신선도 0/3 미달");
+      const a = cls(await run({ tailPct: 5, day0Volume: 1700, bigCandle: false }));
+      expect(n.item.reasons).toContain("테마 신선도 4/4 (참고값, 판정 미사용)");
+      expect(a.item.reasons).toContain("테마 신선도 0/4 (참고값, 판정 미사용)");
+      expect(n.item.reasons.some((x: string) => x.includes("미달"))).toBe(false);
+      expect(a.item.reasons.at(-1)).toBe("공격형 사유: 거래량 증가폭 완화(170%)");
+    });
+
+    it("신선도는 계속 저장하고, 진입 유형은 정석·공격형·제외 모두 저장한다", async () => {
+      await run({ tailPct: 5, day0Volume: 1000 }, "?save=1");
+      const items = h.save.mock.calls[0][0].items as { classification: string; freshnessCount: number | null; entryPattern: string | null; patternDetail: any }[];
+      expect(items).toEqual([expect.objectContaining({ classification: "exclude", freshnessCount: 4, entryPattern: "surge" })]);
+      expect(items[0].patternDetail.bigCandleIndex).toBe(3);
+      expect(items[0].patternDetail.adjustmentDays).toBe(2);
     });
   });
 

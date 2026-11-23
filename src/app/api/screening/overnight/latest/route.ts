@@ -6,6 +6,8 @@ import {
   type ScreeningResultItem,
 } from "@/server/screening/storage";
 import { OVERNIGHT_DISCLAIMER } from "@/lib/screening/saved-result";
+import { getRecaptureInfo } from "@/server/screening/recapture";
+import type { RecaptureInfo } from "@/lib/screening/recapture";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +15,7 @@ export const dynamic = "force-dynamic";
 // 실행 경로는 GET /api/screening/overnight 그대로다.
 // 저장 컬럼에 없는 값은 만들지 않는다. 등락률은 10/22 이전 저장분에 없어 null 이고, 지수 상태는 market-state 가 따로 준다.
 
-function toStock(item: ScreeningResultItem) {
+function toStock(item: ScreeningResultItem, recapture?: Record<string, RecaptureInfo>) {
   const { tailRatio, volumeRatio, freshnessCount } = item;
   return {
     symbol: item.symbol,
@@ -22,6 +24,8 @@ function toStock(item: ScreeningResultItem) {
     changeRate: item.changeRate ?? null,
     classification: item.classification,
     reasons: item.reasons,
+    entryPattern: item.entryPattern ?? null,
+    ...(recapture ? { recapture: recapture[item.symbol] ?? null } : {}),
     // 조회 실패로 제외된 종목은 지표가 없다
     ...(tailRatio == null || volumeRatio == null || freshnessCount == null
       ? {}
@@ -49,6 +53,11 @@ export async function GET() {
     const savedInfo = await getScreeningSavedInfo(record.date);
     const byClass = (classification: ScreeningResultItem["classification"]) =>
       record.items.filter((item) => item.classification === classification);
+    // 재포착 표시는 정석·공격형 카드에만 붙인다(판정 미사용)
+    const recapture = await getRecaptureInfo(
+      [...byClass("normal"), ...byClass("aggressive")].map((item) => item.symbol),
+      record.date
+    );
     return NextResponse.json({
       ...base,
       empty: false,
@@ -56,9 +65,9 @@ export async function GET() {
       savedAt: savedInfo?.savedAt ?? null,
       isToday: record.date === today,
       results: {
-        normal: byClass("normal").map(toStock),
-        aggressive: byClass("aggressive").map(toStock),
-        exclude: byClass("exclude").map(toStock),
+        normal: byClass("normal").map((item) => toStock(item, recapture)),
+        aggressive: byClass("aggressive").map((item) => toStock(item, recapture)),
+        exclude: byClass("exclude").map((item) => toStock(item)),
       },
       excludedNotice: byClass("excludedNotice").map((item) => ({
         symbol: item.symbol,

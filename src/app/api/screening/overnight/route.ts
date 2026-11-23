@@ -27,6 +27,8 @@ import { QUANT_SIGNAL_CRITERIA } from "@/server/screening/quant-signal";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { isRateLimitError, withRateLimitRetry } from "@/server/screening/rate-limit-retry";
 import { AGGRESSIVE_REASON_PREFIX, OVERNIGHT_CRITERIA as C } from "@/lib/screening/overnight-criteria";
+import { computeEntryPattern } from "@/lib/screening/entry-pattern";
+import { getRecaptureInfo } from "@/server/screening/recapture";
 import { summarizeUniverse } from "@/lib/screening/universe";
 import { indexDayChange, type IndexDayChange } from "@/app/overnight/market-state";
 import { OVERNIGHT_DISCLAIMER } from "@/lib/screening/saved-result";
@@ -644,14 +646,18 @@ async function runScreening(req: Request, scope: CacheScope) {
           volRatio20 <= QUANT_SIGNAL_CRITERIA.volumeRatioMax;
       }
 
-      // 3버킷 분류 판단
-      const is1stStagePass = isDailyAligned && isWeeklyAligned && isVolumeSpike && !isExcluded;
-      const isFreshnessPass = freshnessCount >= C.freshness.minPass;
-      // 공격형은 정석 조건(거래량 ≥ minVolumeRatio, 신선도 ≥ minPass) 중 정확히 하나만 미달일 때다(2026-11-18).
-      // 예전 OR 식은 신선도가 미달이면 거래량 하한이 없어 둘 다 미달인 건도 들어왔다.
-      const aggressiveByFreshness = isVolumeSpike && !isFreshnessPass; // 거래량 충족, 신선도만 미달
+      // 3버킷 분류 판단 (2026-11-23, 35): 신선도는 판정에서 뺐다(참고값으로 계산·저장만).
+      // 정석 = 정배열 + 거래량비 ≥ minVolumeRatio + 하드 제외 없음
+      // 공격형 = 정배열 + 하드 제외 없음 + 거래량비 aggressiveVolumeRatio 구간(정석 조건 중 거래량 한 가지만 미달)
+      const isAligned = isDailyAligned && isWeeklyAligned;
+      const is1stStagePass = isAligned && isVolumeSpike && !isExcluded;
       const aggressiveByVolume =
-        isFreshnessPass && volumeRatio >= C.aggressiveVolumeRatio.min && volumeRatio < C.aggressiveVolumeRatio.max; // 신선도 충족, 거래량만 완화
+        volumeRatio >= C.aggressiveVolumeRatio.min && volumeRatio < C.aggressiveVolumeRatio.max;
+      const freshnessRefReason = `테마 신선도 ${freshnessCount}/4 (참고값, 판정 미사용)`;
+      // 진입 유형 태그 — 판정에 쓰지 않는다. 일봉이 있는 행은 버킷과 무관하게 계산한다.
+      const pattern = computeEntryPattern(dailyCandles);
+      const entryPattern = pattern?.entryPattern ?? null;
+      const patternDetail = pattern?.detail ?? null;
       const weightSuggestion = reduceWeight ? 0.5 : 1.0;
 
       const normalReasons = [
@@ -659,7 +665,7 @@ async function runScreening(req: Request, scope: CacheScope) {
         "주봉·일봉 정배열 충족",
         `거래량 급증(${volumeRatio.toFixed(0)}%)`,
         tailDataMissing ? "윗꼬리 계산 불가 (참고값, 판정 미사용)" : `윗꼬리 ${tailRatio.toFixed(1)}% (참고값, 판정 미사용)`,
-        ...freshnessDetails
+        freshnessRefReason
       ];
       if (foreignBuyLimit) {
         normalReasons.push("외국인 당일 대량 순매수 확인 (익일 추가매수 여력 적음 우려)");
@@ -672,18 +678,14 @@ async function runScreening(req: Request, scope: CacheScope) {
         "주봉·일봉 정배열 충족",
         `거래량 ${volumeRatio.toFixed(0)}%`,
         tailDataMissing ? "윗꼬리 계산 불가 (참고값, 판정 미사용)" : `윗꼬리 ${tailRatio.toFixed(1)}% (참고값, 판정 미사용)`,
-        ...freshnessDetails
+        freshnessRefReason
       ];
       if (foreignBuyLimit) {
         aggressiveReasons.push("외국인 당일 대량 순매수 확인 (익일 추가매수 여력 적음 우려)");
       }
-      aggressiveReasons.push(
-        freshnessCount < C.freshness.minPass
-          ? `${AGGRESSIVE_REASON_PREFIX}테마 신선도 ${freshnessCount}/${C.freshness.minPass} 미달`
-          : `${AGGRESSIVE_REASON_PREFIX}거래량 증가폭 완화(${volumeRatio.toFixed(0)}%)`
-      );
+      aggressiveReasons.push(`${AGGRESSIVE_REASON_PREFIX}거래량 증가폭 완화(${volumeRatio.toFixed(0)}%)`);
 
-      if (!isExcluded && is1stStagePass && isFreshnessPass) {
+      if (is1stStagePass) {
         normalBucket.push({
           symbol,
           name,
@@ -694,9 +696,11 @@ async function runScreening(req: Request, scope: CacheScope) {
           foreignBuyLimit,
           entryClose,
           reasons: normalReasons,
-          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume }
+          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume },
+          entryPattern,
+          patternDetail,
         });
-      } else if (!isExcluded && isDailyAligned && isWeeklyAligned && (aggressiveByFreshness || aggressiveByVolume)) {
+      } else if (!isExcluded && isAligned && aggressiveByVolume) {
         aggressiveBucket.push({
           symbol,
           name,
@@ -707,12 +711,12 @@ async function runScreening(req: Request, scope: CacheScope) {
           foreignBuyLimit,
           entryClose,
           reasons: aggressiveReasons,
-          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume }
+          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume },
+          entryPattern,
+          patternDetail,
         });
       } else {
-        // 신선도 미달은 reasons 에 따로 쌓이지 않아, 다른 사유가 있으면 빠졌다. 제외로 갈 때만 적는다(2026-11-18).
-        const exclReasons = isFreshnessPass ? reasons : [...reasons, `테마 신선도 ${freshnessCount}/${C.freshness.minPass} 미달`];
-        const finalExclReasons = exclReasons.length > 0 ? exclReasons : ["1단계 또는 2단계 테마 신선도 조건 미달"];
+        const finalExclReasons = reasons.length > 0 ? reasons : ["정석·공격형 조건 미달"];
         excludeBucket.push({
           symbol,
           name,
@@ -721,7 +725,9 @@ async function runScreening(req: Request, scope: CacheScope) {
           classification: "exclude",
           entryClose,
           reasons: finalExclReasons,
-          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume }
+          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume },
+          entryPattern,
+          patternDetail,
         });
       }
     }
@@ -834,9 +840,9 @@ async function runScreening(req: Request, scope: CacheScope) {
     if (persisted) try {
       const todayKey = formatKSTDateCompact(new Date());
       const persistedItems: ScreeningResultItem[] = [
-        ...normalBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "normal" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false })),
-        ...aggressiveBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "aggressive" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false })),
-        ...excludeBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "exclude" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false })),
+        ...normalBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "normal" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false, entryPattern: s.entryPattern ?? null, patternDetail: s.patternDetail ?? null })),
+        ...aggressiveBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "aggressive" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false, entryPattern: s.entryPattern ?? null, patternDetail: s.patternDetail ?? null })),
+        ...excludeBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "exclude" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false, entryPattern: s.entryPattern ?? null, patternDetail: s.patternDetail ?? null })),
         ...excludedNotice.map((s) => ({ symbol: s.symbol, name: s.name, classification: "excludedNotice" as const, entryClose: s.entryClose, reasons: [s.reason] })),
       ];
       const { supabaseSaved } = await saveScreeningResult({
@@ -921,6 +927,13 @@ async function runScreening(req: Request, scope: CacheScope) {
       console.error("[Overnight API] Trajectory update failed:", (e as Error)?.message || e);
     }
 
+    // 재포착 표시(정석·공격형만, 판정 미사용). 오늘보다 앞선 items 행 기준
+    const recaptureMap = await getRecaptureInfo(
+      [...normalBucket, ...aggressiveBucket].map((s) => s.symbol),
+      formatKSTDateCompact(new Date())
+    );
+    const withRecapture = <T extends { symbol: string }>(s: T) => ({ ...s, recapture: recaptureMap[s.symbol] ?? null });
+
     return NextResponse.json({
       ok: true,
       persisted,
@@ -943,8 +956,8 @@ async function runScreening(req: Request, scope: CacheScope) {
         reduceWeight: kospiReduceWeight
       },
       results: {
-        normal: normalBucket,
-        aggressive: aggressiveBucket,
+        normal: normalBucket.map(withRecapture),
+        aggressive: aggressiveBucket.map(withRecapture),
         exclude: excludeBucket
       },
       excludedNotice,

@@ -35,6 +35,9 @@ vi.mock("@/lib/supabase/client", () => ({
   }),
 }));
 
+const rc = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("@/server/screening/recapture", () => ({ getRecaptureInfo: rc.get }));
+
 import { GET } from "./route";
 
 const item = (symbol: string, classification: string, extra: object = {}) => ({
@@ -59,6 +62,7 @@ describe("GET /api/screening/overnight/latest", () => {
     db.records = [];
     db.failLatest = false;
     global.fetch = vi.fn() as any;
+    rc.get.mockResolvedValue({});
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -129,5 +133,23 @@ describe("GET /api/screening/overnight/latest", () => {
     expect(body.results.exclude[0].metrics).toBeUndefined();
     expect(body.excludedNotice).toEqual([{ symbol: "000004", name: "종목000004", reason: "데이터 부족", entryClose: 10000 }]);
     expect(body.kosdaqState).toBeUndefined();
+  });
+
+  it("정석·공격형에만 재포착 표시와 진입 유형을 붙인다(판정 미사용)", async () => {
+    db.records = [{
+      date: "20261105",
+      reduce_weight: true,
+      kosdaq_value: 700,
+      items: [item("000001", "normal", { entry_pattern: "pullback_rebreak" }), item("000002", "aggressive"), item("000003", "exclude")],
+    }];
+    rc.get.mockResolvedValue({
+      "000001": { kind: "recapture", prevDate: "20261103", prevClassification: "exclude", tradingDaysAgo: 2 },
+      "000002": { kind: "first" },
+    });
+    const { body } = await read();
+    expect(rc.get).toHaveBeenCalledWith(["000001", "000002"], "20261105");
+    expect(body.results.normal[0]).toMatchObject({ entryPattern: "pullback_rebreak", recapture: { kind: "recapture", tradingDaysAgo: 2 } });
+    expect(body.results.aggressive[0]).toMatchObject({ entryPattern: null, recapture: { kind: "first" } });
+    expect(body.results.exclude[0].recapture).toBeUndefined();
   });
 });

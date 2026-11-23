@@ -25,7 +25,8 @@ export const OVERNIGHT_CRITERIA = {
     excludeChangeRate: 20, // 당일 등락률 이상이면 제외(%)
     limitUpChangeRate: 25, // 상한가 근접 — 사유만 다르게 적는다
   },
-  // 테마 신선도 — 4개 중 minPass 개 이상
+  // 테마 신선도 — 2026-11-23(35) 부터 판정에 쓰지 않는 참고값. 4개 조건 충족 개수만 계산·저장한다.
+  // minPass 는 예전 기준(4개 중 3개)으로 남겨 둔 값이며 분류에 쓰지 않는다.
   freshness: {
     minPass: 3,
     bigCandlePct: 10, // 장대양봉: 시가 대비 종가 이상(%)
@@ -33,8 +34,8 @@ export const OVERNIGHT_CRITERIA = {
     bigCandleVolumeMultiple: 2, // 장대양봉 거래량 ≥ 직전 20일 평균 × 이 값
     contractionRatio: 0.5, // 조정기 거래량·변동폭이 장대양봉의 이 비율 이하
   },
-  // 공격형: 정배열 통과 + 정석 조건 중 정확히 하나만 미달 — 2026-11-18 부터 한 가지만 미달 규칙.
-  //   (거래량 ≥ minVolumeRatio & 신선도 미달) 또는 (신선도 충족 & 거래량비가 이 구간). 둘 다 미달이면 제외.
+  // 공격형: 정배열 통과 + 하드 제외 없음 + 거래량비가 이 구간 — 정석 조건 중 거래량 한 가지만 미달(2026-11-18 규칙).
+  //   2026-11-23(35) 신선도가 판정에서 빠져 신선도 분기는 없어졌다.
   aggressiveVolumeRatio: { min: 150, max: 200 },
 } as const;
 
