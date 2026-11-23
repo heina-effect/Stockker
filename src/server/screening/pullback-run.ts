@@ -1,0 +1,284 @@
+import "server-only";
+
+import { getSupabaseAdmin } from "@/lib/supabase/client";
+import { getDomesticStockDailyAdjustedRecent } from "@/server/kis/rest-client";
+import { formatKSTDateCompact } from "@/server/screening/storage";
+import { simulateWatch, type Bar, type PullbackEvent, type Rally, type WatchSnapshot, type WatchState } from "@/lib/screening/pullback";
+
+/**
+ * 눌림 감시 하루 실행(2026-11-23, 36). 수동 실행만 있다 — 자동 예약은 없다.
+ *
+ * 1. 최근 30거래일 overnight_screening_items 의 종목(분류 무관)
+ * 2. 종목마다 KIS 일봉(수정주가) 1회 → simulateWatch
+ * 3. 저장: 마지막 봉의 스냅샷(pullback_watch, 같은 날이면 덮어씀), 그 스냅샷의 상승 구간(pullback_rallies),
+ *    그날 생긴 사건(pullback_events, append-only, 이미 있으면 넣지 않음)
+ *    과거 날짜의 사건은 넣지 않는다 — 첫 실행에서 지난 사건을 소급해 만들지 않기 위해서다.
+ */
+
+export const PULLBACK_UNIVERSE_TRADING_DAYS = 30;
+export const PULLBACK_MIN_KST_HHMM = 1605; // 확정 종가(15:30) 뒤, 저장 창(15:40~16:00) 뒤
+const DAILY_WINDOW_CALENDAR_DAYS = 120; // 한 번 호출로 약 80봉 — ATR 21봉 + 걷기 45봉
+
+export function kstHHMM(at: Date): number {
+  const p = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(at);
+  const h = Number(p.find((x) => x.type === "hour")?.value);
+  const m = Number(p.find((x) => x.type === "minute")?.value);
+  return h * 100 + m;
+}
+
+export interface PullbackRunSummary {
+  ok: boolean;
+  dryRun: boolean;
+  today: string;
+  startedAt: string;
+  finishedAt: string;
+  durationMs: number;
+  kisCalls: number;
+  universe: number;
+  analyzed: number;
+  failed: { symbol: string; error: string }[];
+  watchByState: Record<WatchState, number>;
+  todayEvents: Record<string, number>;
+  written: { watch: number; rallies: number; events: number } | null;
+  writeError: string | null;
+  rows: {
+    symbol: string;
+    name: string;
+    lastCaptureDate: string;
+    snapshot: WatchSnapshot | null;
+    rally: Rally | null;
+    todayEvents: PullbackEvent[];
+  }[];
+}
+
+export class PullbackRunRefused extends Error {}
+
+function toBars(raw: any[], today: string): Bar[] {
+  return raw
+    .filter((b) => b?.stck_bsop_date && b.stck_bsop_date <= today && Number(b.stck_clpr) > 0)
+    .map((b) => ({
+      date: String(b.stck_bsop_date),
+      open: Number(b.stck_oprc || 0),
+      high: Number(b.stck_hgpr || 0),
+      low: Number(b.stck_lwpr || 0),
+      close: Number(b.stck_clpr || 0),
+      volume: Number(b.acml_vol || 0),
+    }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+}
+
+export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = {}): Promise<PullbackRunSummary> {
+  const now = opts.now ?? new Date();
+  const dryRun = opts.dryRun === true;
+  if (kstHHMM(now) < PULLBACK_MIN_KST_HHMM) {
+    throw new PullbackRunRefused(`KST ${PULLBACK_MIN_KST_HHMM} 이후에만 실행한다`);
+  }
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("supabase_not_configured");
+  const today = formatKSTDateCompact(now);
+  const t0 = Date.now();
+
+  // 1. 대상
+  const { data: cal, error: calErr } = await supabase
+    .from("trading_calendar")
+    .select("trade_date")
+    .lte("trade_date", today)
+    .order("trade_date", { ascending: false })
+    .limit(PULLBACK_UNIVERSE_TRADING_DAYS);
+  if (calErr) throw calErr;
+  const from = ((cal || []) as { trade_date: string }[]).at(-1)?.trade_date;
+  if (!from) throw new Error("trading_calendar_empty");
+  const { data: items, error: itemErr } = await supabase
+    .from("overnight_screening_items")
+    .select("symbol,name,date")
+    .gte("date", from)
+    .lte("date", today)
+    .order("date", { ascending: true });
+  if (itemErr) throw itemErr;
+  const universe = new Map<string, { name: string; lastCaptureDate: string }>();
+  for (const it of (items || []) as { symbol: string; name: string; date: string }[]) {
+    universe.set(it.symbol, { name: it.name, lastCaptureDate: it.date });
+  }
+
+  // 2. 종목별 계산
+  let kisCalls = 0;
+  const failed: PullbackRunSummary["failed"] = [];
+  const rows: PullbackRunSummary["rows"] = [];
+  for (const [symbol, meta] of universe) {
+    try {
+      kisCalls++;
+      const raw = await getDomesticStockDailyAdjustedRecent(symbol, today, DAILY_WINDOW_CALENDAR_DAYS);
+      const bars = toBars(raw, today);
+      const res = simulateWatch(bars);
+      const snapshot = res.snapshot;
+      const rally = snapshot ? res.rallies.find((r) => r.id === snapshot.rallyId) ?? null : null;
+      const lastDate = bars.at(-1)?.date;
+      const todayEvents = lastDate === today ? res.events.filter((e) => e.date === today) : [];
+      rows.push({ symbol, name: meta.name, lastCaptureDate: meta.lastCaptureDate, snapshot, rally, todayEvents });
+    } catch (e) {
+      failed.push({ symbol, error: (e as Error)?.message || String(e) });
+    }
+  }
+
+  const watchByState: Record<WatchState, number> = { rally: 0, pullback: 0, deep: 0, broken: 0, expired: 0 };
+  const todayEvents: Record<string, number> = {};
+  for (const r of rows) {
+    if (r.snapshot) watchByState[r.snapshot.state]++;
+    for (const e of r.todayEvents) todayEvents[e.type] = (todayEvents[e.type] ?? 0) + 1;
+  }
+
+  // 3. 저장
+  let written: PullbackRunSummary["written"] = null;
+  let writeError: string | null = null;
+  if (!dryRun) {
+    const runAt = new Date().toISOString();
+    const watched = rows.filter((r) => r.snapshot && r.rally);
+    const watchRows = watched.map((r) => {
+      const s = r.snapshot!;
+      return {
+        date: s.date,
+        symbol: r.symbol,
+        name: r.name,
+        last_capture_date: r.lastCaptureDate,
+        rally_id: s.rallyId,
+        state: s.state,
+        depth: s.depth,
+        fib_prices: s.fibPrices,
+        pullback_high: s.pullbackHigh,
+        pullback_low: s.pullbackLow,
+        pullback_days: s.pullbackDays,
+        volume_vs_rally: s.volumeVsRally,
+        range_vs_rally: s.rangeVsRally,
+        atr_multiple: r.rally!.atrMultiple,
+        close: s.close,
+        run_at: runAt,
+      };
+    });
+    const rallyRows = watched.map((r) => ({
+      symbol: r.symbol,
+      rally_id: r.rally!.id,
+      start_date: r.rally!.startDate,
+      peak_date: r.rally!.peakDate,
+      start_low: r.rally!.startLow,
+      peak: r.rally!.peak,
+      atr20: r.rally!.atr20,
+      atr_multiple: r.rally!.atrMultiple,
+      volume_ratio: r.rally!.volumeRatio,
+      detected_on: r.rally!.detectedOn,
+    }));
+    const eventRows = rows.flatMap((r) =>
+      r.todayEvents.map((e) => ({
+        symbol: r.symbol,
+        rally_id: e.rallyId,
+        type: e.type,
+        date: e.date,
+        close: e.close,
+        depth: e.depth,
+        atr20: e.atr20,
+        price: e.price,
+        run_at: runAt,
+      }))
+    );
+    try {
+      if (rallyRows.length) {
+        const { error } = await supabase.from("pullback_rallies").upsert(rallyRows, { onConflict: "symbol,rally_id", ignoreDuplicates: true });
+        if (error) throw error;
+      }
+      if (watchRows.length) {
+        const { error } = await supabase.from("pullback_watch").upsert(watchRows, { onConflict: "date,symbol" });
+        if (error) throw error;
+      }
+      if (eventRows.length) {
+        // ON CONFLICT DO NOTHING — UPDATE 가 아니라 append-only 트리거에 걸리지 않는다
+        const { error } = await supabase.from("pullback_events").upsert(eventRows, { onConflict: "symbol,rally_id,type", ignoreDuplicates: true });
+        if (error) throw error;
+      }
+      written = { watch: watchRows.length, rallies: rallyRows.length, events: eventRows.length };
+    } catch (e) {
+      const err = e as { message?: string; code?: string };
+      writeError = `${err.code ?? ""} ${err.message ?? String(e)}`.trim();
+      console.error("[Pullback] 저장 실패:", writeError);
+    }
+  }
+
+  const finishedAt = new Date();
+  return {
+    ok: writeError === null,
+    dryRun,
+    today,
+    startedAt: new Date(t0).toISOString(),
+    finishedAt: finishedAt.toISOString(),
+    durationMs: finishedAt.getTime() - t0,
+    kisCalls,
+    universe: universe.size,
+    analyzed: rows.length,
+    failed,
+    watchByState,
+    todayEvents,
+    written,
+    writeError,
+    rows,
+  };
+}
+
+export interface PullbackWatchItem {
+  symbol: string;
+  name: string | null;
+  lastCaptureDate: string | null;
+  state: WatchState;
+  depth: number | null;
+  atrMultiple: number;
+  fibPrices: Record<string, number>;
+  pullbackHigh: number | null;
+  close: number;
+  latestEvent: { type: string; date: string } | null;
+}
+
+/** 화면용: 가장 최근 스냅샷 날짜의 pullback·deep 종목. 표가 없으면(020 미적용) 빈 목록과 이유를 준다. */
+export async function getPullbackWatchList(): Promise<{ date: string | null; items: PullbackWatchItem[]; unavailable?: string }> {
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return { date: null, items: [], unavailable: "supabase_not_configured" };
+  const { data: latest, error: latestErr } = await supabase
+    .from("pullback_watch")
+    .select("date")
+    .order("date", { ascending: false })
+    .limit(1);
+  if (latestErr) return { date: null, items: [], unavailable: latestErr.message };
+  const date = (latest as { date: string }[] | null)?.[0]?.date ?? null;
+  if (!date) return { date: null, items: [] };
+  const { data: rows, error } = await supabase
+    .from("pullback_watch")
+    .select("symbol,name,last_capture_date,rally_id,state,depth,atr_multiple,fib_prices,pullback_high,close")
+    .eq("date", date)
+    .in("state", ["pullback", "deep"])
+    .order("depth", { ascending: true });
+  if (error) return { date, items: [], unavailable: error.message };
+  const list = (rows || []) as any[];
+  const latestEvent = new Map<string, { type: string; date: string }>();
+  if (list.length) {
+    const { data: ev } = await supabase
+      .from("pullback_events")
+      .select("symbol,rally_id,type,date")
+      .in("symbol", list.map((r) => r.symbol))
+      .order("date", { ascending: false });
+    for (const e of (ev || []) as { symbol: string; rally_id: string; type: string; date: string }[]) {
+      const row = list.find((r) => r.symbol === e.symbol);
+      if (row && row.rally_id === e.rally_id && !latestEvent.has(e.symbol)) latestEvent.set(e.symbol, { type: e.type, date: e.date });
+    }
+  }
+  return {
+    date,
+    items: list.map((r) => ({
+      symbol: r.symbol,
+      name: r.name ?? null,
+      lastCaptureDate: r.last_capture_date ?? null,
+      state: r.state,
+      depth: r.depth === null ? null : Number(r.depth),
+      atrMultiple: Number(r.atr_multiple),
+      fibPrices: r.fib_prices ?? {},
+      pullbackHigh: r.pullback_high === null ? null : Number(r.pullback_high),
+      close: Number(r.close),
+      latestEvent: latestEvent.get(r.symbol) ?? null,
+    })),
+  };
+}

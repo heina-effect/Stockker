@@ -20,6 +20,7 @@ import { persistSkipLabel } from "@/lib/screening/persist-skip-label";
 import { kstClock, savedResultTitle, tradeDateLabel } from "@/lib/screening/saved-result";
 import { AGGRESSIVE_REASON_PREFIX, OVERNIGHT_CRITERIA as C } from "@/lib/screening/overnight-criteria";
 import { recaptureLabel, type RecaptureInfo } from "@/lib/screening/recapture";
+import { PullbackWatchSection } from "./pullback-watch-section";
 import { SurfaceCard } from "@/components/common/surface-card";
 
 interface ScreeningStock {
@@ -654,6 +655,9 @@ function OvernightScreeningContent() {
         {!(activeTab === "exclude" && excludedNotice && excludedNotice.length > 0) && (
           <div className="mb-12" />
         )}
+
+        {/* 재돌파 대기(36) — 오버나이트 분류와 별개의 관찰 목록 */}
+        <PullbackWatchSection />
 
         {/* Disclaimer */}
         <div className="bg-slate-100/50 dark:bg-zinc-900/50 border border-slate-200 dark:border-zinc-800 p-4 rounded-xl text-center">

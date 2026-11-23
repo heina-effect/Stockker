@@ -1,0 +1,265 @@
+import { describe, expect, it } from "vitest";
+import { atrBefore, detectRallyEndingAt, nextFibLevel, simulateWatch, type Bar } from "./pullback";
+
+// SFA반도체(036540) 확정 일봉(수정주가) 2026-09-01~11-20, 2026-11-23 KIS 조회값을 고정했다.
+// 코드 동작 확인용이다. 이 결과에 맞춰 기준값을 바꾸지 않는다(36).
+// [날짜, 시가, 고가, 저가, 종가, 거래량]
+const SFA_RAW: [string, number, number, number, number, number][] = [
+  ["20260901", 5790, 6050, 5650, 5860, 2141642],
+  ["20260902", 5660, 5980, 5650, 5800, 1564571],
+  ["20260903", 5930, 5960, 5570, 5620, 1242870],
+  ["20260904", 5640, 5720, 5500, 5610, 1194742],
+  ["20260907", 5780, 6130, 5730, 6010, 3150360],
+  ["20260908", 5990, 6320, 5720, 6040, 3887790],
+  ["20260909", 6040, 6830, 6010, 6630, 6474561],
+  ["20260910", 6600, 7160, 6600, 7110, 12476731],
+  ["20260911", 6900, 7180, 6820, 7040, 2709910],
+  ["20260914", 6850, 7790, 6820, 7530, 6972922],
+  ["20260915", 7460, 9060, 7400, 8600, 17692195],
+  ["20260916", 8470, 8990, 8150, 8920, 8402346],
+  ["20260917", 8970, 9110, 8560, 8650, 4052496],
+  ["20260918", 8780, 9090, 8750, 9020, 4928002],
+  ["20260921", 9050, 11080, 9010, 10550, 27724880],
+  ["20260922", 10730, 11160, 10300, 10620, 15069092],
+  ["20260923", 10710, 10900, 10260, 10570, 6183347],
+  ["20260928", 10470, 10680, 10350, 10570, 3882888],
+  ["20260929", 10450, 10770, 10320, 10550, 4075063],
+  ["20260930", 10680, 10970, 10470, 10780, 5135701],
+  ["20261001", 10780, 11850, 10650, 11000, 14464924],
+  ["20261002", 11000, 11750, 10880, 11370, 6949617],
+  ["20261006", 11490, 12370, 11370, 11730, 10162577],
+  ["20261007", 11620, 11650, 11100, 11340, 4278435],
+  ["20261008", 11400, 11870, 11320, 11580, 5204213],
+  ["20261012", 11470, 11550, 10740, 10840, 3473428],
+  ["20261013", 10400, 11390, 10300, 11320, 5994511],
+  ["20261014", 11330, 11400, 10180, 10360, 4164530],
+  ["20261015", 9800, 9950, 8760, 9060, 5457850],
+  ["20261016", 9240, 9730, 8590, 9400, 4959936],
+  ["20261019", 8860, 9240, 8720, 9090, 3504890],
+  ["20261020", 9040, 9190, 8650, 8890, 2660259],
+  ["20261021", 9020, 9710, 8690, 9450, 5090373],
+  ["20261022", 9300, 9510, 8830, 8890, 2763689],
+  ["20261023", 8610, 8980, 8340, 8740, 2208601],
+  ["20261026", 8450, 8610, 8130, 8130, 2389167],
+  ["20261027", 8400, 8980, 8400, 8720, 2715574],
+  ["20261028", 9010, 9510, 8930, 8980, 4519026],
+  ["20261029", 9000, 9370, 8580, 8860, 2995477],
+  ["20261030", 8400, 8500, 7980, 8100, 2016824],
+  ["20261102", 7980, 8210, 7890, 8060, 1531129],
+  ["20261103", 7900, 7900, 7320, 7350, 1721343],
+  ["20261104", 7620, 8090, 7395, 7710, 2931933],
+  ["20261105", 7480, 7550, 6540, 6600, 2853040],
+  ["20261106", 5660, 6240, 5660, 6030, 2457687],
+  ["20261109", 6030, 7280, 5950, 6910, 6277504],
+  ["20261110", 7530, 8180, 7480, 7820, 7812513],
+  ["20261111", 7820, 8570, 7700, 8510, 5647576],
+  ["20261112", 8510, 8900, 8230, 8750, 7927164],
+  ["20261113", 9160, 9900, 8890, 9090, 7555194],
+  ["20261116", 9120, 9120, 8180, 8230, 3099246],
+  ["20261117", 8100, 8720, 7700, 8070, 4757805],
+  ["20261118", 8410, 8630, 7950, 8440, 3142422],
+  ["20261119", 8420, 8970, 8040, 8970, 2861449],
+  ["20261120", 8340, 8620, 7870, 8110, 3211183]
+];
+const SFA: Bar[] = SFA_RAW.map(([date, open, high, low, close, volume]) => ({ date, open, high, low, close, volume }));
+
+describe("눌림 감시 — SFA반도체 11/03~11/20 고정 입력", () => {
+  const r = simulateWatch(SFA);
+
+  it("상승 구간 11/09~11/13(고점 9,900)을 잡는다 — 고점이 갱신될 때마다 다시 잡았다", () => {
+    expect(r.rallies.map((x) => x.id)).toEqual(["20261106-20261111", "20261106-20261112", "20261109-20261113"]);
+    const last = r.rallies.at(-1)!;
+    expect(last).toMatchObject({ startDate: "20261109", peakDate: "20261113", startLow: 5950, peak: 9900 });
+    expect(last.atr20).toBeCloseTo(864, 6);
+    expect(last.atrMultiple).toBeCloseTo(3950 / 864, 6);
+  });
+
+  it("11/20 기준 깊이 55.7%, 상태 pullback, 재돌파 가격 9,120", () => {
+    expect(r.snapshot).toMatchObject({ date: "20261120", rallyId: "20261109-20261113", state: "pullback", pullbackLow: 7700, pullbackHigh: 9120, pullbackDays: 5 });
+    expect(r.snapshot!.depth).toBeCloseTo((9900 - 7700) / 3950, 9);
+    expect(nextFibLevel(r.snapshot!)).toEqual({ level: "61.8", price: 9900 - 0.618 * 3950 });
+  });
+
+  it("닿은 선: 11/16 23.6·38.2, 11/17 50. 61.8·78.6 과 rebound·rebreak 는 없다", () => {
+    expect(r.events.map((e) => [e.date, e.type])).toEqual([
+      ["20261116", "level_touch_23.6"],
+      ["20261116", "level_touch_38.2"],
+      ["20261117", "level_touch_50"],
+    ]);
+    expect(r.events.every((e) => e.rallyId === "20261109-20261113" && e.atr20 === 864)).toBe(true);
+    expect(r.events[2]).toMatchObject({ close: 8070, price: 7925 });
+  });
+});
+
+// 합성 봉. 기본 봉: 시가=종가=1000, 고저 1000±half, 거래량 1000 → TR = 2×half, ATR20 = 2×half
+let day = 0;
+const d = () => String(20260101 + day++);
+function base(n: number, half = 5): Bar[] {
+  return Array.from({ length: n }, () => ({ date: d(), open: 1000, high: 1000 + half, low: 1000 - half, close: 1000, volume: 1000 }));
+}
+const bar = (open: number, high: number, low: number, close: number, volume: number): Bar => ({ date: d(), open, high, low, close, volume });
+// 30봉 기반(ATR 10) + 3봉 상승(시작 저가 995 → 고점 1100, 거래량 2배). 상승폭 105 = 10.5 ATR
+// 선 가격: 23.6 1075.22 / 38.2 1059.89 / 50 1047.5 / 61.8 1035.11 / 78.6 1017.47
+function rallied(): Bar[] {
+  day = 0;
+  return [
+    ...base(30),
+    bar(1000, 1040, 995, 1035, 2000),
+    bar(1035, 1070, 1030, 1065, 2000),
+    bar(1065, 1100, 1060, 1095, 2000),
+  ];
+}
+const types = (bars: Bar[]) => simulateWatch(bars, 21).events.map((e) => e.type);
+
+describe("눌림 감시 — 상승 구간 인식", () => {
+  it("같은 % 상승이어도 ATR 이 작은 종목만 상승 구간이다", () => {
+    day = 0;
+    const calm = [...base(30, 5), bar(1000, 1100, 995, 1095, 2000)]; // ATR 10, 상승 105 = 10.5 ATR
+    day = 0;
+    const wild = [...base(30, 30), bar(1000, 1100, 995, 1095, 2000)]; // ATR 60, 상승 105 = 1.75 ATR
+    expect(detectRallyEndingAt(calm, 30)).not.toBeNull();
+    expect(detectRallyEndingAt(wild, 30)).toBeNull();
+  });
+
+  it("ATR20 은 상승 시작 이전 20봉으로 잰다 — 상승 봉이 ATR 을 부풀리지 않는다", () => {
+    const bars = rallied();
+    expect(atrBefore(bars, 30)).toBe(10);
+    expect(simulateWatch(bars, 21).rallies.at(-1)).toMatchObject({ startIndex: 30, peak: 1100, startLow: 995, atr20: 10 });
+  });
+
+  it("거래량이 직전 20봉 평균의 1.5배 미만이면 상승 구간이 아니다", () => {
+    day = 0;
+    const bars = [...base(30), bar(1000, 1100, 995, 1095, 1499)];
+    expect(detectRallyEndingAt(bars, 30)).toBeNull();
+  });
+});
+
+describe("눌림 감시 — 상태와 사건", () => {
+  it("고점 당일·다음날은 rally, 그 뒤 깊이 ≤ 61.8% 면 pullback", () => {
+    const bars = rallied();
+    expect(simulateWatch(bars, 21).snapshot?.state).toBe("rally");
+    bars.push(bar(1090, 1095, 1080, 1085, 800));
+    expect(simulateWatch(bars, 21).snapshot?.state).toBe("rally");
+    bars.push(bar(1085, 1085, 1070, 1075, 800));
+    const s = simulateWatch(bars, 21).snapshot!;
+    expect(s.state).toBe("pullback");
+    expect(s.depth).toBeCloseTo(30 / 105, 9);
+  });
+
+  it("고점 갱신 시 상승 구간을 다시 잡고, 사건도 새 구간에서 다시 센다", () => {
+    const bars = rallied();
+    bars.push(bar(1090, 1095, 1070, 1075, 800)); // 23.6 닿음
+    bars.push(bar(1075, 1110, 1074, 1105, 900)); // 고점 갱신 1110
+    bars.push(bar(1100, 1100, 1080, 1085, 800)); // 새 구간(995→1110, 23.6 = 1082.86)에서 23.6 닿음
+    const r = simulateWatch(bars, 21);
+    expect(r.rallies.at(-1)).toMatchObject({ peak: 1110, startLow: 995 });
+    const touches = r.events.filter((e) => e.type === "level_touch_23.6");
+    expect(touches).toHaveLength(2);
+    expect(touches[0].rallyId).not.toBe(touches[1].rallyId);
+  });
+
+  it("깊이 78.6% 이하는 deep, 초과면 broken 으로 감시를 끝낸다", () => {
+    const deep = rallied();
+    deep.push(bar(1090, 1095, 1080, 1085, 800), bar(1080, 1080, 1018, 1020, 800)); // 깊이 82/105 = 78.1%
+    const s = simulateWatch(deep, 21);
+    expect(s.snapshot?.state).toBe("deep");
+    expect(s.events.map((e) => e.type)).not.toContain("broken");
+
+    const broken = rallied();
+    broken.push(bar(1090, 1095, 1080, 1085, 800), bar(1080, 1080, 1017, 1020, 800)); // 83/105 = 79.05%
+    const b = simulateWatch(broken, 21);
+    expect(b.snapshot?.state).toBe("broken");
+    expect(b.events.at(-1)).toMatchObject({ type: "broken", close: 1020, atr20: 10 });
+    expect(types(broken)).toEqual(expect.arrayContaining(["level_touch_61.8", "level_touch_78.6", "broken"]));
+  });
+
+  it("고점 뒤 늦게 잡힌 상승 구간도 그날 깊이로 broken 을 본다(첫 실행 세코닉스 사례)", () => {
+    day = 0;
+    // 고점 봉만으로는 거래량이 1.5배에 못 미치고, 다음 날 급락 거래량으로 창 평균이 넘는다
+    // 급락 봉은 폭을 좁게 둔다(1봉 창 자체가 상승 구간 조건을 만족하지 않게). 깊이 (1100−1010)/105 = 85.7%
+    const bars = [...base(30), bar(1000, 1100, 995, 1090, 1400), bar(1020, 1020, 1010, 1012, 3000)];
+    const r = simulateWatch(bars, 21);
+    expect(r.rallies).toHaveLength(1);
+    expect(r.rallies[0]).toMatchObject({ peakIndex: 30, detectedOn: bars[31].date });
+    expect(r.snapshot?.state).toBe("broken");
+    expect(r.events.at(-1)?.type).toBe("broken");
+    // 다음 날 같은 고점을 다시 잡지 않는다
+    bars.push(bar(1012, 1015, 1008, 1010, 3000));
+    const next = simulateWatch(bars, 21);
+    expect(next.snapshot).toBeNull();
+    expect(next.events.filter((e) => e.type === "broken")).toHaveLength(1);
+  });
+
+  it("broken 다음 날에는 감시 목록에 없다", () => {
+    const bars = rallied();
+    bars.push(bar(1090, 1095, 1080, 1085, 800), bar(1080, 1080, 1000, 1005, 800), bar(1005, 1008, 1000, 1004, 800));
+    expect(simulateWatch(bars, 21).snapshot).toBeNull();
+  });
+
+  it("고점 후 15거래일이면 expired, 14거래일이면 아직 감시 중", () => {
+    const bars = rallied();
+    for (let k = 0; k < 14; k++) bars.push(bar(1090, 1095, 1080, 1085, 800));
+    expect(simulateWatch(bars, 21).snapshot?.state).toBe("pullback");
+    bars.push(bar(1090, 1095, 1080, 1085, 800));
+    const r = simulateWatch(bars, 21);
+    expect(r.snapshot?.state).toBe("expired");
+    expect(r.events.at(-1)?.type).toBe("expired");
+  });
+
+  describe("rebound(B) 경계 — 종가 ≥ 눌림 최저가 + 1 ATR, 거래량 ≥ 눌림 평균 × 1.5", () => {
+    // 눌림 2봉: 최저가 1070, 평균 거래량 800 → 기준가 1080, 거래량 1200
+    const setup = () => {
+      const bars = rallied();
+      bars.push(bar(1090, 1095, 1080, 1085, 800), bar(1085, 1085, 1070, 1075, 800));
+      return bars;
+    };
+    it("둘 다 정확히 기준이면 rebound", () => {
+      const bars = setup();
+      bars.push(bar(1075, 1082, 1074, 1080, 1200));
+      const ev = simulateWatch(bars, 21).events.find((e) => e.type === "rebound");
+      expect(ev).toMatchObject({ close: 1080, price: 1080, atr20: 10 });
+    });
+    it("종가가 1원 모자라면 아니다", () => {
+      const bars = setup();
+      bars.push(bar(1075, 1082, 1074, 1079, 1200));
+      expect(types(bars)).not.toContain("rebound");
+    });
+    it("거래량이 1주 모자라면 아니다", () => {
+      const bars = setup();
+      bars.push(bar(1075, 1082, 1074, 1080, 1199));
+      expect(types(bars)).not.toContain("rebound");
+    });
+  });
+
+  describe("rebreak(A) 경계 — 종가 > 눌림 구간 최고가", () => {
+    const setup = () => {
+      const bars = rallied();
+      bars.push(bar(1090, 1095, 1080, 1085, 800), bar(1085, 1085, 1070, 1075, 800)); // 눌림 최고가 1095
+      return bars;
+    };
+    it("종가가 눌림 최고가와 같으면 아니다", () => {
+      const bars = setup();
+      bars.push(bar(1075, 1098, 1074, 1095, 800));
+      expect(types(bars)).not.toContain("rebreak");
+    });
+    it("넘으면 rebreak, 기준가는 눌림 최고가", () => {
+      const bars = setup();
+      bars.push(bar(1075, 1099, 1074, 1096, 800));
+      const ev = simulateWatch(bars, 21).events.find((e) => e.type === "rebreak");
+      expect(ev).toMatchObject({ close: 1096, price: 1095 });
+    });
+    it("고점까지 넘으면 rebreak 를 남긴 뒤 상승 구간을 다시 잡는다", () => {
+      const bars = setup();
+      bars.push(bar(1075, 1120, 1074, 1115, 3000));
+      const r = simulateWatch(bars, 21);
+      expect(r.events.map((e) => e.type)).toContain("rebreak");
+      expect(r.rallies.at(-1)?.peak).toBe(1120);
+    });
+  });
+
+  it("같은 상승 구간에서 같은 선은 한 번만 남긴다", () => {
+    const bars = rallied();
+    bars.push(bar(1090, 1095, 1070, 1075, 800), bar(1075, 1080, 1072, 1076, 800));
+    expect(types(bars).filter((t) => t === "level_touch_23.6")).toHaveLength(1);
+  });
+});
