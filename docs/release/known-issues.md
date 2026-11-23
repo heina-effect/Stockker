@@ -21,28 +21,23 @@
   - 전제: 여는 순간 정지 규칙을 **명시적으로** 연다. CLAUDE.md 와 이 문서에 적는다
   - 뉴스 축은 닫힘 — NewsAPI 무료는 2026-10-10 이후만, GNews 과거 0건
 - **phase-43** — 스크린 유니버스·조건 재설계. 12 조사 결과가 나온 뒤 audit 을 먼저 쓰고, 변경을 실행하면 report 를 쓴다. 둘 다 비공개
-  - audit 작성(2026-11-13). 윗꼬리 게이트 제거는 실행됨 — report 는 아래 관찰 판단이 나온 뒤 쓴다
+  - audit 작성(2026-11-13). 윗꼬리 게이트 제거는 실행됨. 윗꼬리 관찰은 2026-11-23 n=1 로 판정 없이 종료(35 기준 변경) — report 는 아래 35 분류 후 관찰 판단이 나온 뒤 쓴다
 
 ### 관찰 중 (기준 고정, 중간 해석 금지)
 
-- **윗꼬리 게이트 제거 후 관찰** (2026-11-13 고정, 2026-11-16 실행분부터)
-  - 매일 본다: normal / aggressive / exclude 건수, normal·aggressive 로 들어온 건의 tail_ratio 분포
-  - **판단 시점: normal + aggressive 누적 n = 30**
-  - 그때 그 버킷 안에서 tail_ratio 4구간(A ≤3.5 / B 3.5~7 / C 7~12 / D >12)으로 day3 을 비교한다
-  - 판정 규칙은 [윗꼬리 측정](#p3-윗꼬리tail_ratio는-결과를-예측하지-못한다--게이트-제거-2026-11-13)과 같다. A 가 B·C·D 각각보다 높고 차이가 √(SE_A²+SE_X²) 의 2배 이상이면 게이트에 근거가 있다. day1·day3 이 엇갈리면 day3 을 따른다
-  - **n=30 집계 때는 첫 포착과 재포착을 나눠서 본다.** 섞으면 표본이 오염된다. A트랙에서 NAVER 중복을 뺀 것과 같은 이유다
-  - 그 전에는 숫자를 해석하지 않는다. 중간에 보고 기준·경계·n 을 바꾸지 않는다
-  - 측정 스크립트: `analysis/tail-ratio-bins.mjs`. 분류 필터만 normal·aggressive 로 바꿔 쓴다
+- **35 분류 후 관찰 — 진입 유형별** (2026-11-23 고정, 2026-11-24 저장분부터)
+  - 기준(35): 정석 = 일봉·주봉 정배열 + 거래량비 ≥ 200 + 하드 제외 없음 / 공격형 = 정배열 + 하드 제외 없음 + 거래량비 150~200. 테마 신선도는 판정에 쓰지 않고 `freshness_count` 로 저장만 한다. 수익률을 보지 않고 정했다
+  - 매일 본다: normal / aggressive / exclude 건수. normal·aggressive 는 `entry_pattern`(surge 급등형 / pullback_rebreak 눌림 재돌파형)별로 따로 센다
+  - **판단 시점: 유형별 n = 30** (유형마다 normal + aggressive 누적)
+  - 비교: 시장 대비 day3 초과수익(32 방식 — 같은 시장 지수 수익률을 빼고, 비용 전·후 0.257). 첫 포착·재포착을 나눠서 본다
+  - 그 전에는 숫자를 해석하지 않는다. 중간에 기준·n·비교 방식을 바꾸지 않는다
+  - 11/23 이전 행은 `entry_pattern` 이 NULL 이다 — 소급해 채우지 않는다
+  - 마이그레이션 020(`entry_pattern`·`pattern_detail`)이 적용되기 전 저장분은 두 컬럼 없이 저장된다(저장 대체 경로). 적용 시각을 여기에 적는다
   - 기록
-    - 2026-11-16: normal 0건 / aggressive 0건 / exclude 5건, 누적 normal+aggressive 0
-    - 2026-11-17: normal 0건 / aggressive 0건 / exclude 3건, 누적 normal+aggressive 0
-    - 2026-11-18: normal 0건 / aggressive 1건(지니언스, 재포착) / exclude 7건, 누적 normal+aggressive 1
-    - 2026-11-19: normal 0건 / aggressive 0건 / exclude 8건, 누적 normal+aggressive 1 (수능일, 28로 교정)
-    - 2026-11-20: normal 0건 / aggressive 0건 / exclude 2건, 누적 normal+aggressive 1 (코스닥 −5.71%, Universe M12 P3 F0 D9 C0 L3 — 등락률<0 가드가 병목, 상한 탈락 0)
-- **정석·공격형 0건 지속 트리거** (2026-11-18 고정)
-  - **정석·공격형 0건이 10거래일 연속이면 정배열 통과율을 다시 본다.** 2026-11-16 부터 세어 10거래일째는 2026-11-27 이다
+- **정석·공격형 0건 지속 트리거** (2026-11-18 고정, 2026-11-23 35 기준으로 다시 셈)
+  - **정석·공격형 0건이 10거래일 연속이면 정배열 통과율을 다시 본다.** 35 기준으로 2026-11-24 부터 다시 센다. 10거래일째는 휴장이 없으면 2026-12-07 이다
   - 근거: 하드 제외가 없는 후보는 거래일당 0.44건이었다(12 조사). 10거래일이 전부 0건일 확률은 약 1.2%다. 그보다 길게 0건이면 이 추정이 틀린 것이다
-  - 11-16·11-17 은 코스닥이 각각 −4.86%·−2.34% 인 하락장이었고, 분석 대상도 5개·3개로 적었다. 두 날만으로는 판단하지 않는다
+  - 옛 기준(11-16 부터) 기록: 11-16~11-23 6거래일 중 정석·공격형은 11-18 지니언스(aggressive) 1건뿐
 - **2026-11-20 저장분부터 분석 상한 20. 이전 표본과 유니버스 폭이 다름** (2026-11-19 결정, 26-2 근거, 수익률을 보지 않고 정함)
 - **2026-11-19(수능일, 정규장 10:00~16:30) 저장분 교정(28, 2026-11-20 16:02 실행)**: 15:41 정기 실행이 장중 값으로 저장돼 16:40 정규장 종가 스냅샷(`~/stockker-logs/suneung-20261119/regular-close.json`)으로 바꿨다. 궤적 211행 OHLCV·return_from_entry(208행 변경), day0 8행 지표, items 8행(entry_close·change_rate·tail_ratio·volume_ratio·turnover_rate·rsi14). 재판정 8건 모두 exclude 유지. `quant_signal_judgments` 8행은 append-only 트리거(017)로 교정하지 않았다 — 15:41 판정값 그대로다. 백업은 `backup-before-28.json`. 잔여분(30, 2026-11-20 16:44): 사유 재생성 2건(에스와이스틸텍 +20% 사유 제거, 대한광통신 거래량 156.4%), 11/19 발굴 8종목의 11/20 행 return_from_entry 8건, 11/19 non-day0 지표 115행 재계산(112행 변경, `tracking` 이 vol_ratio_20 을 읽어 비우지 않음). 하이브 회전율 사유(2.57%)는 지시 범위 밖이라 남김. 백업 `backup-before-30.json`
 
@@ -393,6 +388,18 @@
 - route.ts `윗꼬리 계산 불가` 경로로 빠진 행은 0건이다.
 
 **측정 스크립트**: `analysis/tail-ratio-bins.mjs`. 원자료(rows.json·result.json)는 `~/stockker-logs/tail-ratio-20261113/` 에 있고 레포에는 넣지 않았다.
+
+**게이트 제거 후 관찰 — 2026-11-23 종료, n=1(지니언스), 35 로 기준 변경**
+- 2026-11-13 고정, 2026-11-16 실행분부터 보던 관찰이다. 판단 시점은 normal + aggressive 누적 n = 30 이었다
+- n=1 에서 닫았다. 35 에서 테마 신선도를 판정에서 빼 normal·aggressive 의 정의가 바뀌었기 때문이다. n=1 이라 판정은 없다
+- 기록
+  - 2026-11-16: normal 0건 / aggressive 0건 / exclude 5건, 누적 normal+aggressive 0
+  - 2026-11-17: normal 0건 / aggressive 0건 / exclude 3건, 누적 normal+aggressive 0
+  - 2026-11-18: normal 0건 / aggressive 1건(지니언스, 재포착) / exclude 7건, 누적 normal+aggressive 1
+  - 2026-11-19: normal 0건 / aggressive 0건 / exclude 8건, 누적 normal+aggressive 1 (수능일, 28로 교정)
+  - 2026-11-20: normal 0건 / aggressive 0건 / exclude 2건, 누적 normal+aggressive 1 (코스닥 −5.71%, Universe M12 P3 F0 D9 C0 L3 — 등락률<0 가드가 병목, 상한 탈락 0)
+  - 2026-11-23: normal 0건 / aggressive 0건 / exclude 4건(+ excludedNotice 1), 누적 normal+aggressive 1. 4건 모두 정배열 미달이라 35 기준으로도 exclude
+- 이어지는 관찰은 "대기 중인 작업 > 관찰 중"의 35 분류 후 관찰이다
 
 ### P3: 관찰이 끝난 건의 현재가가 멈춘다 (2026-11-18)
 
