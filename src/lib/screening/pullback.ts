@@ -329,3 +329,23 @@ export function nextFibLevel(snapshot: Pick<WatchSnapshot, "depth" | "fibPrices"
   }
   return null;
 }
+
+/**
+ * 다음 거래일 가격 알림용 트리거 가격(37). 눌림 구간은 오늘 봉까지 — 내일 사건 판정이 쓰는 기준과 같다.
+ * 반등 확인가(B) = 눌림 최저가 + reboundAtr × ATR20, 재돌파가(A) = 눌림 최고가. % 는 오늘 종가 대비.
+ * 거래량 조건(rebound 는 눌림 평균의 1.5배)은 가격에 담기지 않는다.
+ */
+export function triggerPrices(
+  s: { pullbackLow: number | null; pullbackHigh: number | null; close: number },
+  atr20: number
+): { rebound: number; reboundPct: number; rebreak: number; rebreakPct: number } | null {
+  if (s.pullbackLow === null || s.pullbackHigh === null || !(s.close > 0) || !(atr20 > 0)) return null;
+  const rebound = s.pullbackLow + C.reboundAtr * atr20;
+  const rebreak = s.pullbackHigh;
+  return {
+    rebound,
+    reboundPct: (rebound / s.close - 1) * 100,
+    rebreak,
+    rebreakPct: (rebreak / s.close - 1) * 100,
+  };
+}

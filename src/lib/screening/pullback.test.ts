@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atrBefore, detectRallyEndingAt, nextFibLevel, simulateWatch, type Bar } from "./pullback";
+import { atrBefore, detectRallyEndingAt, nextFibLevel, simulateWatch, triggerPrices, type Bar } from "./pullback";
 
 // SFA반도체(036540) 확정 일봉(수정주가) 2026-09-01~11-20, 2026-11-23 KIS 조회값을 고정했다.
 // 코드 동작 확인용이다. 이 결과에 맞춰 기준값을 바꾸지 않는다(36).
@@ -294,5 +294,20 @@ describe("눌림 감시 — 상태와 사건", () => {
     const bars = rallied();
     bars.push(bar(1090, 1095, 1070, 1075, 800), bar(1075, 1080, 1072, 1076, 800));
     expect(types(bars).filter((t) => t === "level_touch_23.6")).toHaveLength(1);
+  });
+});
+
+describe("눌림 감시 — 트리거 가격(37)", () => {
+  it("반등 확인가 = 눌림 최저가 + 1 ATR20, 재돌파가 = 눌림 최고가, % 는 오늘 종가 대비", () => {
+    // SFA 11/23 형태: 눌림 최저가 7,700, 최고가 9,430, ATR 864, 종가 8,950
+    const t = triggerPrices({ pullbackLow: 7700, pullbackHigh: 9430, close: 8950 }, 864)!;
+    expect(t.rebound).toBe(8564);
+    expect(t.rebreak).toBe(9430);
+    expect(t.reboundPct).toBeCloseTo((8564 / 8950 - 1) * 100, 9);
+    expect(t.rebreakPct).toBeCloseTo((9430 / 8950 - 1) * 100, 9);
+  });
+
+  it("고점 당일처럼 눌림 구간이 없으면 없다", () => {
+    expect(triggerPrices({ pullbackLow: null, pullbackHigh: null, close: 1000 }, 10)).toBeNull();
   });
 });

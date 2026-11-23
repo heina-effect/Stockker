@@ -3,7 +3,7 @@ import "server-only";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { getDomesticStockDailyAdjustedRecent } from "@/server/kis/rest-client";
 import { formatKSTDateCompact } from "@/server/screening/storage";
-import { simulateWatch, type Bar, type PullbackEvent, type Rally, type WatchSnapshot, type WatchState } from "@/lib/screening/pullback";
+import { simulateWatch, triggerPrices, type Bar, type PullbackEvent, type Rally, type WatchSnapshot, type WatchState } from "@/lib/screening/pullback";
 
 /**
  * 눌림 감시 하루 실행(2026-11-23, 36). 수동 실행만 있다 — 자동 예약은 없다.
@@ -289,7 +289,11 @@ export interface PullbackWatchItem {
   atrMultiple: number;
   fibPrices: Record<string, number>;
   pullbackHigh: number | null;
+  pullbackLow: number | null;
   close: number;
+  atr20: number | null;
+  // 다음 거래일 가격 알림용. 거래량 조건은 담기지 않는다
+  triggers: { rebound: number; reboundPct: number; rebreak: number; rebreakPct: number } | null;
   latestEvent: { type: string; date: string } | null;
 }
 
@@ -307,14 +311,20 @@ export async function getPullbackWatchList(): Promise<{ date: string | null; ite
   if (!date) return { date: null, items: [] };
   const { data: rows, error } = await supabase
     .from("pullback_watch")
-    .select("symbol,name,last_capture_date,rally_id,state,depth,atr_multiple,fib_prices,pullback_high,close")
+    .select("symbol,name,last_capture_date,rally_id,state,depth,atr_multiple,fib_prices,pullback_high,pullback_low,close")
     .eq("date", date)
     .in("state", ["pullback", "deep"])
     .order("depth", { ascending: true });
   if (error) return { date, items: [], unavailable: error.message };
   const list = (rows || []) as any[];
   const latestEvent = new Map<string, { type: string; date: string }>();
+  const atrOf = new Map<string, number>();
   if (list.length) {
+    const { data: ra } = await supabase
+      .from("pullback_rallies")
+      .select("symbol,rally_id,atr20")
+      .in("symbol", list.map((r) => r.symbol));
+    for (const x of (ra || []) as { symbol: string; rally_id: string; atr20: number }[]) atrOf.set(`${x.symbol}|${x.rally_id}`, Number(x.atr20));
     const { data: ev } = await supabase
       .from("pullback_events")
       .select("symbol,rally_id,type,date")
@@ -327,17 +337,26 @@ export async function getPullbackWatchList(): Promise<{ date: string | null; ite
   }
   return {
     date,
-    items: list.map((r) => ({
-      symbol: r.symbol,
-      name: r.name ?? null,
-      lastCaptureDate: r.last_capture_date ?? null,
-      state: r.state,
-      depth: r.depth === null ? null : Number(r.depth),
-      atrMultiple: Number(r.atr_multiple),
-      fibPrices: r.fib_prices ?? {},
-      pullbackHigh: r.pullback_high === null ? null : Number(r.pullback_high),
-      close: Number(r.close),
-      latestEvent: latestEvent.get(r.symbol) ?? null,
-    })),
+    items: list.map((r) => {
+      const pullbackHigh = r.pullback_high === null ? null : Number(r.pullback_high);
+      const pullbackLow = r.pullback_low === null ? null : Number(r.pullback_low);
+      const close = Number(r.close);
+      const atr20 = atrOf.get(`${r.symbol}|${r.rally_id}`) ?? null;
+      return {
+        symbol: r.symbol,
+        name: r.name ?? null,
+        lastCaptureDate: r.last_capture_date ?? null,
+        state: r.state,
+        depth: r.depth === null ? null : Number(r.depth),
+        atrMultiple: Number(r.atr_multiple),
+        fibPrices: r.fib_prices ?? {},
+        pullbackHigh,
+        pullbackLow,
+        close,
+        atr20,
+        triggers: atr20 === null ? null : triggerPrices({ pullbackLow, pullbackHigh, close }, atr20),
+        latestEvent: latestEvent.get(r.symbol) ?? null,
+      };
+    }),
   };
 }
