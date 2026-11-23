@@ -48,6 +48,8 @@ export interface PullbackRunSummary {
     snapshot: WatchSnapshot | null;
     rally: Rally | null;
     todayEvents: PullbackEvent[];
+    // 오늘 사건이 가리키는 상승 구간(고점을 갱신한 날의 사건은 갱신 전 구간을 가리킨다)
+    eventRallies: Rally[];
   }[];
 }
 
@@ -114,7 +116,8 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
       const rally = snapshot ? res.rallies.find((r) => r.id === snapshot.rallyId) ?? null : null;
       const lastDate = bars.at(-1)?.date;
       const todayEvents = lastDate === today ? res.events.filter((e) => e.date === today) : [];
-      rows.push({ symbol, name: meta.name, lastCaptureDate: meta.lastCaptureDate, snapshot, rally, todayEvents });
+      const eventRallies = res.rallies.filter((r) => todayEvents.some((e) => e.rallyId === r.id));
+      rows.push({ symbol, name: meta.name, lastCaptureDate: meta.lastCaptureDate, snapshot, rally, todayEvents, eventRallies });
     } catch (e) {
       failed.push({ symbol, error: (e as Error)?.message || String(e) });
     }
@@ -154,18 +157,22 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
         run_at: runAt,
       };
     });
-    const rallyRows = watched.map((r) => ({
-      symbol: r.symbol,
-      rally_id: r.rally!.id,
-      start_date: r.rally!.startDate,
-      peak_date: r.rally!.peakDate,
-      start_low: r.rally!.startLow,
-      peak: r.rally!.peak,
-      atr20: r.rally!.atr20,
-      atr_multiple: r.rally!.atrMultiple,
-      volume_ratio: r.rally!.volumeRatio,
-      detected_on: r.rally!.detectedOn,
-    }));
+    const rallyRows = rows.flatMap((r) => {
+      const all = [...(r.rally ? [r.rally] : []), ...r.eventRallies];
+      const uniq = all.filter((x, i) => all.findIndex((y) => y.id === x.id) === i);
+      return uniq.map((x) => ({
+        symbol: r.symbol,
+        rally_id: x.id,
+        start_date: x.startDate,
+        peak_date: x.peakDate,
+        start_low: x.startLow,
+        peak: x.peak,
+        atr20: x.atr20,
+        atr_multiple: x.atrMultiple,
+        volume_ratio: x.volumeRatio,
+        detected_on: x.detectedOn,
+      }));
+    });
     const eventRows = rows.flatMap((r) =>
       r.todayEvents.map((e) => ({
         symbol: r.symbol,

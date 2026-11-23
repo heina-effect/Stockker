@@ -63,6 +63,19 @@ describe("runPullbackWatch", () => {
     expect(s.written).toEqual({ watch: 1, rallies: 1, events: 1 });
   });
 
+  it("고점을 갱신한 날의 사건이 가리키는 갱신 전 상승 구간도 저장한다", async () => {
+    const bars = kisBars(); // 최신순
+    // 마지막 봉을 23.6 선(1075.2)에 닿은 뒤 고점(1100)을 넘는 봉으로 바꾼다
+    bars[0] = { ...bars[0], stck_oprc: "1080", stck_hgpr: "1110", stck_lwpr: "1074", stck_clpr: "1105", acml_vol: "900" };
+    h.daily.mockResolvedValue(bars);
+    await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z") });
+    const ev = h.upserts.find((u) => u.table === "pullback_events")!.rows;
+    const rallies = h.upserts.find((u) => u.table === "pullback_rallies")!.rows.map((r: any) => r.rally_id);
+    expect(ev.length).toBeGreaterThan(0);
+    for (const e of ev) expect(rallies).toContain(e.rally_id);
+    expect(new Set(rallies).size).toBe(2); // 갱신 전 구간 + 갱신 후(스냅샷) 구간
+  });
+
   it("dryRun 이면 쓰지 않는다", async () => {
     const s = await runPullbackWatch({ now: new Date("2026-02-10T08:00:00Z"), dryRun: true });
     expect(h.upserts).toHaveLength(0);
