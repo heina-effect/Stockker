@@ -636,7 +636,7 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
     expect(r.body.kospiState.changeRate).toBeCloseTo(1, 6);
   });
 
-  // 2026-11-23(35) 신선도를 판정에서 뺐다. 정석 = 정배열 + 거래량 ≥200 + 하드 제외 없음,
+  // 2026-11-23(35-A) 신선도를 판정에서 뺐다. 정석 = 정배열 + 거래량 ≥200 + 하드 제외 없음,
   // 공격형 = 정배열 + 하드 제외 없음 + 거래량 150~200. 신선도는 참고값으로 계산·저장만 한다.
   // 픽스처: 장대양봉이 있으면 신선도 4, 직전 20일 평균 거래량 1450 / 없으면 신선도 0, 평균 1000.
   describe("분류 진리표 — 신선도 없앤 뒤", () => {
@@ -692,9 +692,10 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
       expect(bucket).toBe("exclude");
     });
 
-    it("제외 사유에 신선도 미달을 적지 않는다", async () => {
+    it("제외 사유에 신선도는 미달이 아니라 참고값으로 적는다", async () => {
       const { item } = cls(await run({ tailPct: 5, day0Volume: 1000, bigCandle: false }));
-      expect(item.reasons.some((x: string) => x.includes("테마 신선도"))).toBe(false);
+      expect(item.reasons.some((x: string) => x.includes("신선도") && x.includes("미달"))).toBe(false);
+      expect(item.reasons).toContain("테마 신선도 0/4 (참고값, 판정 미사용)");
       expect(item.reasons.some((x: string) => x.startsWith("거래량 비율 미달"))).toBe(true);
     });
 
@@ -707,12 +708,10 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
       expect(a.item.reasons.at(-1)).toBe("공격형 사유: 거래량 증가폭 완화(170%)");
     });
 
-    it("신선도는 계속 저장하고, 진입 유형은 정석·공격형·제외 모두 저장한다", async () => {
+    it("신선도는 계속 계산·저장한다", async () => {
       await run({ tailPct: 5, day0Volume: 1000 }, "?save=1");
-      const items = h.save.mock.calls[0][0].items as { classification: string; freshnessCount: number | null; entryPattern: string | null; patternDetail: any }[];
-      expect(items).toEqual([expect.objectContaining({ classification: "exclude", freshnessCount: 4, entryPattern: "surge" })]);
-      expect(items[0].patternDetail.bigCandleIndex).toBe(3);
-      expect(items[0].patternDetail.adjustmentDays).toBe(2);
+      const items = h.save.mock.calls[0][0].items as { classification: string; freshnessCount: number | null }[];
+      expect(items).toEqual([expect.objectContaining({ classification: "exclude", freshnessCount: 4 })]);
     });
   });
 

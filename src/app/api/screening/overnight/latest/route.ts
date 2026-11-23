@@ -24,7 +24,6 @@ function toStock(item: ScreeningResultItem, recapture?: Record<string, Recapture
     changeRate: item.changeRate ?? null,
     classification: item.classification,
     reasons: item.reasons,
-    entryPattern: item.entryPattern ?? null,
     ...(recapture ? { recapture: recapture[item.symbol] ?? null } : {}),
     // 조회 실패로 제외된 종목은 지표가 없다
     ...(tailRatio == null || volumeRatio == null || freshnessCount == null
@@ -53,7 +52,7 @@ export async function GET() {
     const savedInfo = await getScreeningSavedInfo(record.date);
     const byClass = (classification: ScreeningResultItem["classification"]) =>
       record.items.filter((item) => item.classification === classification);
-    // 재포착 표시는 정석·공격형 카드에만 붙인다(판정 미사용)
+    // 재포착 표시는 정석·공격형 카드에만 붙인다(판정 미사용, 35-A)
     const recapture = await getRecaptureInfo(
       [...byClass("normal"), ...byClass("aggressive")].map((item) => item.symbol),
       record.date

@@ -19,7 +19,6 @@ import { useMarketState, type IndexState } from "./use-market-state";
 import { persistSkipLabel } from "@/lib/screening/persist-skip-label";
 import { kstClock, savedResultTitle, tradeDateLabel } from "@/lib/screening/saved-result";
 import { AGGRESSIVE_REASON_PREFIX, OVERNIGHT_CRITERIA as C } from "@/lib/screening/overnight-criteria";
-import { ENTRY_PATTERN_LABEL, type EntryPattern } from "@/lib/screening/entry-pattern";
 import { recaptureLabel, type RecaptureInfo } from "@/lib/screening/recapture";
 import { SurfaceCard } from "@/components/common/surface-card";
 
@@ -32,8 +31,6 @@ interface ScreeningStock {
   classification: "normal" | "aggressive" | "exclude";
   weightSuggestion?: number;
   reasons: string[];
-  // 진입 유형 태그(2026-11-24 저장분부터, 판정 미사용). 그 전 저장분은 null
-  entryPattern?: EntryPattern | null;
   // 재포착 표시(정석·공격형만, 판정 미사용). 조회 실패면 null
   recapture?: RecaptureInfo | null;
   metrics?: {
@@ -509,14 +506,6 @@ function OvernightScreeningContent() {
                         }`}>
                           {stock.classification === "normal" ? "정석 통과" : stock.classification === "aggressive" ? "공격형 추세" : "제외"}
                         </span>
-                        {stock.classification !== "exclude" && stock.entryPattern && (
-                          <span
-                            className="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300"
-                            title="진입 유형 — 판정에 쓰지 않는 표시"
-                          >
-                            {ENTRY_PATTERN_LABEL[stock.entryPattern]}
-                          </span>
-                        )}
                         {stock.classification !== "exclude" && stock.recapture && (
                           <span className="text-[10px] text-slate-500 dark:text-zinc-400" title="직전 저장분 기준 — 판정에 쓰지 않는 표시">
                             {recaptureLabel(stock.recapture)}
@@ -694,7 +683,7 @@ function ScreeningPipelineGuide() {
     ],
     [
       "분류",
-      `정석 = 주 필터 통과(정배열 + 거래량 ${C.main.minVolumeRatio}% 이상 + 제외 사유 없음) / 공격형 = 정배열 통과·제외 사유 없음, 거래량만 ${C.aggressiveVolumeRatio.min}~${C.aggressiveVolumeRatio.max}% / 나머지는 제외 탭. 정석·공격형 카드의 급등형·눌림 재돌파형 배지와 재포착 표시는 판정에 쓰지 않는 표시. 이력 ${C.main.minHistoryBars}봉 미만은 분석 보류. 윗꼬리 비율은 2026-11-13 부터 판정에 쓰지 않고 참고값으로만 표시`,
+      `정석 = 주 필터 통과(정배열 + 거래량 ${C.main.minVolumeRatio}% 이상 + 제외 사유 없음) / 공격형 = 정배열 통과·제외 사유 없음, 거래량만 ${C.aggressiveVolumeRatio.min}~${C.aggressiveVolumeRatio.max}% / 나머지는 제외 탭. 정석·공격형 카드의 재포착 표시는 판정에 쓰지 않는 표시. 이력 ${C.main.minHistoryBars}봉 미만은 분석 보류. 윗꼬리 비율은 2026-11-13 부터 판정에 쓰지 않고 참고값으로만 표시`,
     ],
   ];
   return (

@@ -135,12 +135,12 @@ describe("GET /api/screening/overnight/latest", () => {
     expect(body.kosdaqState).toBeUndefined();
   });
 
-  it("정석·공격형에만 재포착 표시와 진입 유형을 붙인다(판정 미사용)", async () => {
+  it("정석·공격형에만 재포착 표시를 붙인다(판정 미사용)", async () => {
     db.records = [{
       date: "20261105",
       reduce_weight: true,
       kosdaq_value: 700,
-      items: [item("000001", "normal", { entry_pattern: "pullback_rebreak" }), item("000002", "aggressive"), item("000003", "exclude")],
+      items: [item("000001", "normal"), item("000002", "aggressive"), item("000003", "exclude")],
     }];
     rc.get.mockResolvedValue({
       "000001": { kind: "recapture", prevDate: "20261103", prevClassification: "exclude", tradingDaysAgo: 2 },
@@ -148,8 +148,8 @@ describe("GET /api/screening/overnight/latest", () => {
     });
     const { body } = await read();
     expect(rc.get).toHaveBeenCalledWith(["000001", "000002"], "20261105");
-    expect(body.results.normal[0]).toMatchObject({ entryPattern: "pullback_rebreak", recapture: { kind: "recapture", tradingDaysAgo: 2 } });
-    expect(body.results.aggressive[0]).toMatchObject({ entryPattern: null, recapture: { kind: "first" } });
+    expect(body.results.normal[0]).toMatchObject({ recapture: { kind: "recapture", tradingDaysAgo: 2 } });
+    expect(body.results.aggressive[0]).toMatchObject({ recapture: { kind: "first" } });
     expect(body.results.exclude[0].recapture).toBeUndefined();
   });
 });

@@ -27,7 +27,6 @@ import { QUANT_SIGNAL_CRITERIA } from "@/server/screening/quant-signal";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { isRateLimitError, withRateLimitRetry } from "@/server/screening/rate-limit-retry";
 import { AGGRESSIVE_REASON_PREFIX, OVERNIGHT_CRITERIA as C } from "@/lib/screening/overnight-criteria";
-import { computeEntryPattern } from "@/lib/screening/entry-pattern";
 import { getRecaptureInfo } from "@/server/screening/recapture";
 import { summarizeUniverse } from "@/lib/screening/universe";
 import { indexDayChange, type IndexDayChange } from "@/app/overnight/market-state";
@@ -646,7 +645,7 @@ async function runScreening(req: Request, scope: CacheScope) {
           volRatio20 <= QUANT_SIGNAL_CRITERIA.volumeRatioMax;
       }
 
-      // 3버킷 분류 판단 (2026-11-23, 35): 신선도는 판정에서 뺐다(참고값으로 계산·저장만).
+      // 3버킷 분류 판단 (2026-11-23, 35-A): 신선도는 판정에서 뺐다(참고값으로 계산·저장만).
       // 정석 = 정배열 + 거래량비 ≥ minVolumeRatio + 하드 제외 없음
       // 공격형 = 정배열 + 하드 제외 없음 + 거래량비 aggressiveVolumeRatio 구간(정석 조건 중 거래량 한 가지만 미달)
       const isAligned = isDailyAligned && isWeeklyAligned;
@@ -654,10 +653,6 @@ async function runScreening(req: Request, scope: CacheScope) {
       const aggressiveByVolume =
         volumeRatio >= C.aggressiveVolumeRatio.min && volumeRatio < C.aggressiveVolumeRatio.max;
       const freshnessRefReason = `테마 신선도 ${freshnessCount}/4 (참고값, 판정 미사용)`;
-      // 진입 유형 태그 — 판정에 쓰지 않는다. 일봉이 있는 행은 버킷과 무관하게 계산한다.
-      const pattern = computeEntryPattern(dailyCandles);
-      const entryPattern = pattern?.entryPattern ?? null;
-      const patternDetail = pattern?.detail ?? null;
       const weightSuggestion = reduceWeight ? 0.5 : 1.0;
 
       const normalReasons = [
@@ -696,9 +691,7 @@ async function runScreening(req: Request, scope: CacheScope) {
           foreignBuyLimit,
           entryClose,
           reasons: normalReasons,
-          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume },
-          entryPattern,
-          patternDetail,
+          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume }
         });
       } else if (!isExcluded && isAligned && aggressiveByVolume) {
         aggressiveBucket.push({
@@ -711,12 +704,11 @@ async function runScreening(req: Request, scope: CacheScope) {
           foreignBuyLimit,
           entryClose,
           reasons: aggressiveReasons,
-          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume },
-          entryPattern,
-          patternDetail,
+          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume }
         });
       } else {
-        const finalExclReasons = reasons.length > 0 ? reasons : ["정석·공격형 조건 미달"];
+        // 신선도는 판정 사유가 아니라 참고값이다(35-A). 이력 부족 등으로 계산 전에 빠진 행은 여기 오지 않는다
+        const finalExclReasons = [...(reasons.length > 0 ? reasons : ["정석·공격형 조건 미달"]), freshnessRefReason];
         excludeBucket.push({
           symbol,
           name,
@@ -725,9 +717,7 @@ async function runScreening(req: Request, scope: CacheScope) {
           classification: "exclude",
           entryClose,
           reasons: finalExclReasons,
-          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume },
-          entryPattern,
-          patternDetail,
+          metrics: { volumeRatio, tailRatio, freshnessCount, turnoverRate: detailVolTnrt, rsi14, quantSignal, latestIndicator, day0Open, day0High, day0Low, day0Close: entryClose, currentVolume }
         });
       }
     }
@@ -840,9 +830,9 @@ async function runScreening(req: Request, scope: CacheScope) {
     if (persisted) try {
       const todayKey = formatKSTDateCompact(new Date());
       const persistedItems: ScreeningResultItem[] = [
-        ...normalBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "normal" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false, entryPattern: s.entryPattern ?? null, patternDetail: s.patternDetail ?? null })),
-        ...aggressiveBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "aggressive" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false, entryPattern: s.entryPattern ?? null, patternDetail: s.patternDetail ?? null })),
-        ...excludeBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "exclude" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false, entryPattern: s.entryPattern ?? null, patternDetail: s.patternDetail ?? null })),
+        ...normalBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "normal" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false })),
+        ...aggressiveBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "aggressive" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false })),
+        ...excludeBucket.map((s) => ({ symbol: s.symbol, name: s.name, classification: "exclude" as const, entryClose: s.entryClose, reasons: s.reasons, changeRate: s.changeRate ?? null, tailRatio: s.metrics?.tailRatio ?? null, volumeRatio: s.metrics?.volumeRatio ?? null, turnoverRate: s.metrics?.turnoverRate ?? null, freshnessCount: s.metrics?.freshnessCount ?? null, rsi14: s.metrics?.rsi14 ?? null, quantSignal: s.metrics?.quantSignal ?? false })),
         ...excludedNotice.map((s) => ({ symbol: s.symbol, name: s.name, classification: "excludedNotice" as const, entryClose: s.entryClose, reasons: [s.reason] })),
       ];
       const { supabaseSaved } = await saveScreeningResult({

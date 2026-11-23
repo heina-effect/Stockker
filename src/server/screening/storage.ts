@@ -33,9 +33,6 @@ export interface ScreeningResultItem {
   // 진입 조건 근거는 비공개 문서 참조. 현행 조건은 quant-signal.ts
   rsi14?: number | null;
   quantSignal?: boolean | null;
-  // 진입 유형 태그(2026-11-23, 35, 마이그레이션 020). 판정에 쓰지 않는다. 그 전 저장분은 null
-  entryPattern?: string | null;
-  patternDetail?: unknown | null;
   // 백테스트 확정값 (다음 거래일 시가/종가 및 수익률). 한 번 채워지면 불변.
   nextOpen?: number | null;
   nextClose?: number | null;
@@ -155,26 +152,11 @@ export async function saveScreeningResult(record: ScreeningResultRecord): Promis
           open_return: item.openReturn ?? null,
           close_return: item.closeReturn ?? null,
           trend: item.trend ?? null,
-          entry_pattern: item.entryPattern ?? null,
-          pattern_detail: item.patternDetail ?? null,
         }));
 
-        let { error: itemsErr } = await supabase
+        const { error: itemsErr } = await supabase
           .from("overnight_screening_items")
           .insert(itemsToInsert);
-
-        // 마이그레이션 020 적용 전이면 새 컬럼이 없다. 위에서 그날 행을 이미 지웠으므로
-        // 실패로 끝내면 그날 저장분이 사라진다 → 새 컬럼만 빼고 다시 넣는다.
-        if (itemsErr && isMissingPatternColumnError(itemsErr)) {
-          console.warn("[Screening Storage] entry_pattern/pattern_detail 컬럼 없음(020 미적용) — 두 컬럼 없이 다시 저장");
-          const withoutPattern = itemsToInsert.map((row) => {
-            const copy: Partial<typeof row> = { ...row };
-            delete copy.entry_pattern;
-            delete copy.pattern_detail;
-            return copy;
-          });
-          ({ error: itemsErr } = await supabase.from("overnight_screening_items").insert(withoutPattern));
-        }
 
         if (itemsErr) throw itemsErr;
       }
@@ -306,17 +288,16 @@ export async function deleteScreeningResult(date: string): Promise<void> {
   } catch { /* ignore */ }
 }
 
-/** 마이그레이션 020(entry_pattern·pattern_detail) 적용 전 Supabase 가 내는 "컬럼 없음" 오류인지. */
-export function isMissingPatternColumnError(err: unknown): boolean {
-  const e = err as { code?: string; message?: string } | null;
-  if (!e) return false;
-  const msg = String(e.message || "");
-  const mentions = msg.includes("entry_pattern") || msg.includes("pattern_detail");
-  return mentions && (e.code === "PGRST204" || e.code === "42703" || /column|schema cache/i.test(msg));
-}
+export async function getScreeningResult(date: string): Promise<ScreeningResultRecord | null> {
+  const key = screeningKey(date);
 
-function screeningRecordSelect(withPattern: boolean): string {
-  return `
+  // 1. Supabase 조회 시도
+  try {
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const { data: recordData, error: recordErr } = await supabase
+        .from("overnight_screening_records")
+        .select(`
           date,
           reduce_weight,
           kosdaq_value,
@@ -337,29 +318,14 @@ function screeningRecordSelect(withPattern: boolean): string {
             next_close,
             open_return,
             close_return,
-            trend${withPattern ? ",\n            entry_pattern,\n            pattern_detail" : ""}
+            trend
           )
-        `;
-}
+        `)
+        .eq("date", date)
+        .maybeSingle();
 
-export async function getScreeningResult(date: string): Promise<ScreeningResultRecord | null> {
-  const key = screeningKey(date);
-
-  // 1. Supabase 조회 시도
-  try {
-    const supabase = getSupabaseAdmin();
-    if (supabase) {
-      const fetchRecord = (withPattern: boolean) =>
-        supabase.from("overnight_screening_records").select(screeningRecordSelect(withPattern)).eq("date", date).maybeSingle();
-      let { data: recordRaw, error: recordErr } = await fetchRecord(true);
-      // 020 적용 전이면 새 컬럼 없이 다시 읽는다
-      if (recordErr && isMissingPatternColumnError(recordErr)) {
-        ({ data: recordRaw, error: recordErr } = await fetchRecord(false));
-      }
       if (recordErr) throw recordErr;
 
-      // select 문자열을 함수로 만들면 supabase-js 가 행 타입을 추론하지 못한다
-      const recordData = recordRaw as any;
       if (recordData) {
         const toNum = (v: any): number | null => (v === null || v === undefined ? null : Number(v));
         const items = ((recordData.items || []) as any[]).map((i) => ({
@@ -380,8 +346,6 @@ export async function getScreeningResult(date: string): Promise<ScreeningResultR
           openReturn: toNum(i.open_return),
           closeReturn: toNum(i.close_return),
           trend: i.trend ?? null,
-          entryPattern: i.entry_pattern ?? null,
-          patternDetail: i.pattern_detail ?? null,
         }));
 
         return {
