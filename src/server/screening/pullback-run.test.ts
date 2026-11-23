@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const h = vi.hoisted(() => ({ daily: vi.fn(), upserts: [] as { table: string; rows: any[]; opts: any }[] }));
+const h = vi.hoisted(() => ({ daily: vi.fn(), upserts: [] as { table: string; rows: any[]; opts: any }[], traj: [] as any[] }));
 
 vi.mock("@/server/kis/rest-client", () => ({ getDomesticStockDailyAdjustedRecent: h.daily }));
 vi.mock("@/server/screening/storage", () => ({ formatKSTDateCompact: () => "20260210" }));
@@ -8,9 +8,10 @@ vi.mock("@/lib/supabase/client", () => ({
   getSupabaseAdmin: () => ({
     from(table: string) {
       const q: any = {
-        select: () => q, lte: () => q, gte: () => q, order: () => q, limit: () => q,
+        select: () => q, lte: () => q, gte: () => q, order: () => q, limit: () => q, eq: () => q, in: () => q,
         upsert: async (rows: any[], opts: any) => (h.upserts.push({ table, rows, opts }), { error: null }),
         then(resolve: (v: unknown) => void) {
+          if (table === "stock_trajectory") return resolve({ data: h.traj, error: null });
           if (table === "trading_calendar") return resolve({ data: [{ trade_date: "20260210" }, { trade_date: "20260101" }], error: null });
           return resolve({ data: [{ symbol: "000001", name: "가", date: "20260105" }], error: null });
         },
@@ -38,10 +39,17 @@ function kisBars() {
   return rows.map((r, i) => ({ stck_bsop_date: dates[i], stck_oprc: String(r.o), stck_hgpr: String(r.hi), stck_lwpr: String(r.lo), stck_clpr: String(r.c), acml_vol: String(r.v) })).reverse();
 }
 
+// 오늘(20260210) 궤적 행 — kisBars() 의 마지막 봉과 같은 값
+const trajToday = (over: Partial<Record<"open" | "high" | "low" | "close" | "volume", number>> = {}, discovery_date = "20260105") => ({
+  symbol: "000001", discovery_date, open: 1085, high: 1085, low: 1070, close: 1075, volume: 800, ...over,
+});
+
 describe("runPullbackWatch", () => {
   beforeEach(() => {
     h.upserts = [];
+    h.daily.mockReset();
     h.daily.mockResolvedValue(kisBars());
+    h.traj = [trajToday()];
   });
 
   it("KST 16:05 전에는 돌지 않는다", async () => {
@@ -64,10 +72,8 @@ describe("runPullbackWatch", () => {
   });
 
   it("고점을 갱신한 날의 사건이 가리키는 갱신 전 상승 구간도 저장한다", async () => {
-    const bars = kisBars(); // 최신순
-    // 마지막 봉을 23.6 선(1075.2)에 닿은 뒤 고점(1100)을 넘는 봉으로 바꾼다
-    bars[0] = { ...bars[0], stck_oprc: "1080", stck_hgpr: "1110", stck_lwpr: "1074", stck_clpr: "1105", acml_vol: "900" };
-    h.daily.mockResolvedValue(bars);
+    // 오늘 봉을 23.6 선(1075.2)에 닿은 뒤 고점(1100)을 넘는 봉으로 바꾼다
+    h.traj = [trajToday({ open: 1080, high: 1110, low: 1074, close: 1105, volume: 900 })];
     await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z") });
     const ev = h.upserts.find((u) => u.table === "pullback_events")!.rows;
     const rallies = h.upserts.find((u) => u.table === "pullback_rallies")!.rows.map((r: any) => r.rally_id);
@@ -81,5 +87,39 @@ describe("runPullbackWatch", () => {
     expect(h.upserts).toHaveLength(0);
     expect(s.written).toBeNull();
     expect(s.todayEvents).toEqual({ "level_touch_23.6": 1 });
+  });
+
+  describe("오늘 봉은 stock_trajectory 에서(37)", () => {
+    it("KIS 의 오늘 봉(시간외가 섞인 값)은 버리고 궤적 행을 쓴다", async () => {
+      const bars = kisBars();
+      bars[0] = { ...bars[0], stck_clpr: "1099", stck_hgpr: "1099" }; // KIS 오늘 봉은 다르게
+      h.daily.mockResolvedValue(bars);
+      const s = await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z"), dryRun: true });
+      expect(s.rows[0].snapshot).toMatchObject({ date: "20260210", close: 1075, pullbackHigh: 1095 });
+    });
+
+    it("발굴일이 다른 오늘 행이 여럿이어도 값이 같으면 하나를 쓴다", async () => {
+      h.traj = [trajToday({}, "20260105"), trajToday({}, "20260120")];
+      const s = await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z"), dryRun: true });
+      expect(s.analyzed).toBe(1);
+      expect(s.todayBarMismatch).toEqual([]);
+    });
+
+    it("값이 다르면 그 종목은 건너뛰고 보고한다", async () => {
+      h.traj = [trajToday({}, "20260105"), trajToday({ volume: 801 }, "20260120")];
+      const s = await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z") });
+      expect(s.analyzed).toBe(0);
+      expect(s.kisCalls).toBe(0);
+      expect(s.todayBarMismatch.map((m) => m.symbol)).toEqual(["000001"]);
+      expect(h.upserts).toHaveLength(0);
+    });
+
+    it("오늘 궤적 행이 없으면 계산하지 않고 '오늘 봉 없음'으로 센다(KIS 로 채우지 않는다)", async () => {
+      h.traj = [];
+      const s = await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z") });
+      expect(s.todayBarMissing).toEqual(["000001"]);
+      expect(s.analyzed).toBe(0);
+      expect(h.daily).not.toHaveBeenCalled();
+    });
   });
 });

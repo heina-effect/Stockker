@@ -9,7 +9,9 @@ import { simulateWatch, type Bar, type PullbackEvent, type Rally, type WatchSnap
  * 눌림 감시 하루 실행(2026-11-23, 36). 수동 실행만 있다 — 자동 예약은 없다.
  *
  * 1. 최근 30거래일 overnight_screening_items 의 종목(분류 무관)
- * 2. 종목마다 KIS 일봉(수정주가) 1회 → simulateWatch
+ * 2. 종목마다 어제까지 봉은 KIS 일봉(수정주가) 1회, 오늘 봉은 stock_trajectory 의 오늘 행(15:41 저장 실행이 쓴 OHLCV) → simulateWatch
+ *    16:05 이후 KIS 일봉의 오늘 종가에는 시간외 체결이 섞인다(36 첫 실행에서 2분 사이 8,940 → 8,960). 그래서 오늘 봉만 궤적에서 읽는다.
+ *    오늘 궤적 행이 없는 종목은 계산하지 않는다(KIS 로 채우지 않는다). 발굴일이 다른 행끼리 값이 다르면 그 종목은 건너뛴다.
  * 3. 저장: 마지막 봉의 스냅샷(pullback_watch, 같은 날이면 덮어씀), 그 스냅샷의 상승 구간(pullback_rallies),
  *    그날 생긴 사건(pullback_events, append-only, 이미 있으면 넣지 않음)
  *    과거 날짜의 사건은 넣지 않는다 — 첫 실행에서 지난 사건을 소급해 만들지 않기 위해서다.
@@ -37,6 +39,8 @@ export interface PullbackRunSummary {
   universe: number;
   analyzed: number;
   failed: { symbol: string; error: string }[];
+  todayBarMissing: string[]; // 오늘 궤적 행 없음 — 계산하지 않음
+  todayBarMismatch: { symbol: string; variants: TodayBar[] }[]; // 발굴일별 오늘 행 값이 다름 — 건너뜀
   watchByState: Record<WatchState, number>;
   todayEvents: Record<string, number>;
   written: { watch: number; rallies: number; events: number } | null;
@@ -55,9 +59,21 @@ export interface PullbackRunSummary {
 
 export class PullbackRunRefused extends Error {}
 
-function toBars(raw: any[], today: string): Bar[] {
+export type TodayBar = Omit<Bar, "date"> & { discoveryDate: string };
+
+/** 종목별 오늘 궤적 행 → 하나의 오늘 봉. 행끼리 OHLCV 가 하나라도 다르면 mismatch. */
+export function pickTodayBar(rows: TodayBar[]): { bar: Omit<Bar, "date"> } | { mismatch: TodayBar[] } | null {
+  if (rows.length === 0) return null;
+  const key = (r: TodayBar) => [r.open, r.high, r.low, r.close, r.volume].join("/");
+  if (new Set(rows.map(key)).size > 1) return { mismatch: rows };
+  const { open, high, low, close, volume } = rows[0];
+  return { bar: { open, high, low, close, volume } };
+}
+
+/** KIS 일봉 → 어제까지 봉(오늘 봉은 버린다). */
+function toBarsBefore(raw: any[], today: string): Bar[] {
   return raw
-    .filter((b) => b?.stck_bsop_date && b.stck_bsop_date <= today && Number(b.stck_clpr) > 0)
+    .filter((b) => b?.stck_bsop_date && b.stck_bsop_date < today && Number(b.stck_clpr) > 0)
     .map((b) => ({
       date: String(b.stck_bsop_date),
       open: Number(b.stck_oprc || 0),
@@ -102,20 +118,54 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
     universe.set(it.symbol, { name: it.name, lastCaptureDate: it.date });
   }
 
-  // 2. 종목별 계산
+  // 2. 오늘 봉 — stock_trajectory 의 오늘 행
+  const symbols = [...universe.keys()];
+  const trajBySymbol = new Map<string, TodayBar[]>();
+  for (let i = 0; i < symbols.length; i += 200) {
+    const { data: traj, error: trajErr } = await supabase
+      .from("stock_trajectory")
+      .select("symbol,discovery_date,open,high,low,close,volume")
+      .eq("trade_date", today)
+      .in("symbol", symbols.slice(i, i + 200));
+    if (trajErr) throw trajErr;
+    for (const t of (traj || []) as any[]) {
+      const list = trajBySymbol.get(t.symbol) ?? [];
+      list.push({
+        discoveryDate: String(t.discovery_date),
+        open: Number(t.open),
+        high: Number(t.high),
+        low: Number(t.low),
+        close: Number(t.close),
+        volume: Number(t.volume),
+      });
+      trajBySymbol.set(t.symbol, list);
+    }
+  }
+
+  // 3. 종목별 계산
   let kisCalls = 0;
   const failed: PullbackRunSummary["failed"] = [];
+  const todayBarMissing: string[] = [];
+  const todayBarMismatch: PullbackRunSummary["todayBarMismatch"] = [];
   const rows: PullbackRunSummary["rows"] = [];
   for (const [symbol, meta] of universe) {
+    const picked = pickTodayBar(trajBySymbol.get(symbol) ?? []);
+    if (!picked) {
+      todayBarMissing.push(symbol);
+      continue;
+    }
+    if ("mismatch" in picked) {
+      todayBarMismatch.push({ symbol, variants: picked.mismatch });
+      continue;
+    }
     try {
       kisCalls++;
       const raw = await getDomesticStockDailyAdjustedRecent(symbol, today, DAILY_WINDOW_CALENDAR_DAYS);
-      const bars = toBars(raw, today);
+      const bars = [...toBarsBefore(raw, today), { date: today, ...picked.bar }];
       const res = simulateWatch(bars);
       const snapshot = res.snapshot;
       const rally = snapshot ? res.rallies.find((r) => r.id === snapshot.rallyId) ?? null : null;
-      const lastDate = bars.at(-1)?.date;
-      const todayEvents = lastDate === today ? res.events.filter((e) => e.date === today) : [];
+      const todayEvents = res.events.filter((e) => e.date === today);
       const eventRallies = res.rallies.filter((r) => todayEvents.some((e) => e.rallyId === r.id));
       rows.push({ symbol, name: meta.name, lastCaptureDate: meta.lastCaptureDate, snapshot, rally, todayEvents, eventRallies });
     } catch (e) {
@@ -130,7 +180,7 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
     for (const e of r.todayEvents) todayEvents[e.type] = (todayEvents[e.type] ?? 0) + 1;
   }
 
-  // 3. 저장
+  // 4. 저장
   let written: PullbackRunSummary["written"] = null;
   let writeError: string | null = null;
   if (!dryRun) {
@@ -220,6 +270,8 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
     universe: universe.size,
     analyzed: rows.length,
     failed,
+    todayBarMissing,
+    todayBarMismatch,
     watchByState,
     todayEvents,
     written,
