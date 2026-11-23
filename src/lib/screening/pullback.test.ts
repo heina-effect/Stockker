@@ -127,6 +127,39 @@ describe("눌림 감시 — 상승 구간 인식", () => {
     expect(simulateWatch(bars, 21).rallies.at(-1)).toMatchObject({ startIndex: 30, peak: 1100, startLow: 995, atr20: 10 });
   });
 
+  describe("창 안 저점·고점 순서(37)", () => {
+    it("3 ATR 이상 음봉 1봉은 상승 구간이 아니다", () => {
+      day = 0;
+      const bars = [...base(30), bar(1095, 1100, 990, 1000, 2000)]; // 폭 110 = 11 ATR, 종가 < 시가
+      expect(detectRallyEndingAt(bars, 30)).toBeNull();
+    });
+
+    it("같은 폭의 양봉 1봉은 상승 구간이다", () => {
+      day = 0;
+      const bars = [...base(30), bar(1000, 1100, 995, 1095, 2000)];
+      expect(detectRallyEndingAt(bars, 30)).toMatchObject({ startIndex: 30, peakIndex: 30 });
+    });
+
+    it("시가 = 종가인 1봉도 아니다(양봉만)", () => {
+      day = 0;
+      const bars = [...base(30), bar(1050, 1100, 990, 1050, 2000)];
+      expect(detectRallyEndingAt(bars, 30)).toBeNull();
+    });
+
+    it("창의 저점이 고점 뒤에 오면 아니다", () => {
+      day = 0;
+      // 첫 봉 고점 1100, 둘째 봉 저점 990 — 고점 뒤 하락 창. 1봉 창(첫 봉)도 음봉이라 아니다
+      const bars = [...base(30), bar(1090, 1100, 1000, 1010, 2000), bar(1010, 1012, 990, 995, 2000)];
+      expect(detectRallyEndingAt(bars, 31)).toBeNull();
+    });
+
+    it("저점이 고점보다 앞이면 2봉 창으로 잡는다", () => {
+      day = 0;
+      const bars = [...base(30), bar(1000, 1010, 995, 1005, 2000), bar(1005, 1100, 1004, 1006, 2000)];
+      expect(detectRallyEndingAt(bars, 31)).toMatchObject({ startIndex: 30, peakIndex: 31, startLow: 995 });
+    });
+  });
+
   it("거래량이 직전 20봉 평균의 1.5배 미만이면 상승 구간이 아니다", () => {
     day = 0;
     const bars = [...base(30), bar(1000, 1100, 995, 1095, 1499)];

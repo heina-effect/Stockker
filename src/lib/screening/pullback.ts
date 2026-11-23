@@ -115,6 +115,12 @@ function argmaxHigh(bars: Bar[], from: number, to: number): number {
   return best;
 }
 
+function argminLow(bars: Bar[], from: number, to: number): number {
+  let best = from;
+  for (let i = from; i <= to; i++) if (bars[i].low < bars[best].low) best = i; // 같으면 이른 봉
+  return best;
+}
+
 /**
  * e 일에 끝나는 상승 창 중 조건을 만족하는 것. 창 길이 1~rallyMaxBars, 시작은 최근 rallyLookbackBars 안.
  * 여럿이면 상승폭(창 최고가 − 시작 최저가)이 가장 큰 창, 같으면 짧은 창.
@@ -129,6 +135,11 @@ export function detectRallyEndingAt(bars: Bar[], e: number, minPeakIndex = 0): O
     if (atr === null || atr <= 0) continue;
     const peakIndex = argmaxHigh(bars, s, e);
     if (peakIndex < minPeakIndex) continue; // 끝난 감시의 고점을 다시 잡지 않는다
+    // 창의 최저가 봉은 최고가 봉보다 앞서거나 같아야 한다. 같은 봉이면 양봉(종가 > 시가)만 —
+    // 고점 뒤에 저점이 오는 하락, 1봉 큰 음봉을 상승 구간으로 잡지 않는다(37).
+    const lowIndex = argminLow(bars, s, e);
+    if (lowIndex > peakIndex) continue;
+    if (lowIndex === peakIndex && !(bars[peakIndex].close > bars[peakIndex].open)) continue;
     const peak = bars[peakIndex].high;
     const startLow = bars[s].low;
     const rise = peak - startLow;
