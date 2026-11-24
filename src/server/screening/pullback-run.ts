@@ -40,7 +40,9 @@ export interface PullbackRunSummary {
   analyzed: number;
   failed: { symbol: string; error: string }[];
   todayBarMissing: string[]; // 오늘 궤적 행 없음 — 계산하지 않음
-  todayBarMismatch: { symbol: string; variants: TodayBar[] }[]; // 발굴일별 오늘 행 값이 다름 — 건너뜀
+  todayBarMismatch: { symbol: string; variants: TodayBar[] }[]; // 발굴일별 오늘 행의 시·고·저·종이 다름 — 건너뜀
+  // 시·고·저·종은 같고 거래량만 다름 — 가장 늦게 기록된 행의 거래량으로 계산한다(38)
+  todayBarVolumeDiff: { symbol: string; used: number; variants: TodayBar[] }[];
   watchByState: Record<WatchState, number>;
   todayEvents: Record<string, number>;
   written: { watch: number; rallies: number; events: number } | null;
@@ -59,15 +61,23 @@ export interface PullbackRunSummary {
 
 export class PullbackRunRefused extends Error {}
 
-export type TodayBar = Omit<Bar, "date"> & { discoveryDate: string };
+export type TodayBar = Omit<Bar, "date"> & { discoveryDate: string; createdAt: string };
 
-/** 종목별 오늘 궤적 행 → 하나의 오늘 봉. 행끼리 OHLCV 가 하나라도 다르면 mismatch. */
-export function pickTodayBar(rows: TodayBar[]): { bar: Omit<Bar, "date"> } | { mismatch: TodayBar[] } | null {
+/**
+ * 종목별 오늘 궤적 행 → 하나의 오늘 봉.
+ * 시·고·저·종이 하나라도 다르면 mismatch(건너뜀). 거래량만 다르면 가장 늦게 기록된 행의 거래량을 쓰고 volumeDiff 를 표시한다.
+ * (그날 발굴 day0 행은 15:41 스냅샷, 나머지는 15:42 궤적 갱신이라 거래량이 조금 다를 수 있다 — 11/24 4종목)
+ */
+export function pickTodayBar(
+  rows: TodayBar[]
+): { bar: Omit<Bar, "date">; volumeDiff: boolean } | { mismatch: TodayBar[] } | null {
   if (rows.length === 0) return null;
-  const key = (r: TodayBar) => [r.open, r.high, r.low, r.close, r.volume].join("/");
-  if (new Set(rows.map(key)).size > 1) return { mismatch: rows };
-  const { open, high, low, close, volume } = rows[0];
-  return { bar: { open, high, low, close, volume } };
+  const priceKey = (r: TodayBar) => [r.open, r.high, r.low, r.close].join("/");
+  if (new Set(rows.map(priceKey)).size > 1) return { mismatch: rows };
+  const latest = rows.reduce((a, b) => (b.createdAt > a.createdAt ? b : a));
+  const volumeDiff = new Set(rows.map((r) => r.volume)).size > 1;
+  const { open, high, low, close, volume } = latest;
+  return { bar: { open, high, low, close, volume }, volumeDiff };
 }
 
 /** KIS 일봉 → 어제까지 봉(오늘 봉은 버린다). */
@@ -124,7 +134,7 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
   for (let i = 0; i < symbols.length; i += 200) {
     const { data: traj, error: trajErr } = await supabase
       .from("stock_trajectory")
-      .select("symbol,discovery_date,open,high,low,close,volume")
+      .select("symbol,discovery_date,open,high,low,close,volume,created_at")
       .eq("trade_date", today)
       .in("symbol", symbols.slice(i, i + 200));
     if (trajErr) throw trajErr;
@@ -132,6 +142,7 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
       const list = trajBySymbol.get(t.symbol) ?? [];
       list.push({
         discoveryDate: String(t.discovery_date),
+        createdAt: String(t.created_at ?? ""),
         open: Number(t.open),
         high: Number(t.high),
         low: Number(t.low),
@@ -147,6 +158,7 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
   const failed: PullbackRunSummary["failed"] = [];
   const todayBarMissing: string[] = [];
   const todayBarMismatch: PullbackRunSummary["todayBarMismatch"] = [];
+  const todayBarVolumeDiff: PullbackRunSummary["todayBarVolumeDiff"] = [];
   const rows: PullbackRunSummary["rows"] = [];
   for (const [symbol, meta] of universe) {
     const picked = pickTodayBar(trajBySymbol.get(symbol) ?? []);
@@ -158,6 +170,7 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
       todayBarMismatch.push({ symbol, variants: picked.mismatch });
       continue;
     }
+    if (picked.volumeDiff) todayBarVolumeDiff.push({ symbol, used: picked.bar.volume, variants: trajBySymbol.get(symbol)! });
     try {
       kisCalls++;
       const raw = await getDomesticStockDailyAdjustedRecent(symbol, today, DAILY_WINDOW_CALENDAR_DAYS);
@@ -272,6 +285,7 @@ export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = 
     failed,
     todayBarMissing,
     todayBarMismatch,
+    todayBarVolumeDiff,
     watchByState,
     todayEvents,
     written,

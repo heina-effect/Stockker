@@ -40,8 +40,12 @@ function kisBars() {
 }
 
 // 오늘(20260210) 궤적 행 — kisBars() 의 마지막 봉과 같은 값
-const trajToday = (over: Partial<Record<"open" | "high" | "low" | "close" | "volume", number>> = {}, discovery_date = "20260105") => ({
-  symbol: "000001", discovery_date, open: 1085, high: 1085, low: 1070, close: 1075, volume: 800, ...over,
+const trajToday = (
+  over: Partial<Record<"open" | "high" | "low" | "close" | "volume", number>> = {},
+  discovery_date = "20260105",
+  created_at = "2026-02-10T06:42:00+00:00"
+) => ({
+  symbol: "000001", discovery_date, created_at, open: 1085, high: 1085, low: 1070, close: 1075, volume: 800, ...over,
 });
 
 describe("runPullbackWatch", () => {
@@ -103,10 +107,24 @@ describe("runPullbackWatch", () => {
       const s = await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z"), dryRun: true });
       expect(s.analyzed).toBe(1);
       expect(s.todayBarMismatch).toEqual([]);
+      expect(s.todayBarVolumeDiff).toEqual([]);
     });
 
-    it("값이 다르면 그 종목은 건너뛰고 보고한다", async () => {
-      h.traj = [trajToday({}, "20260105"), trajToday({ volume: 801 }, "20260120")];
+    it("거래량만 다르면 가장 늦게 기록된 행의 거래량으로 계산하고 todayBarVolumeDiff 에 남긴다(38)", async () => {
+      // 그날 발굴 day0 행(15:41)은 거래량이 적고, 궤적 갱신 행(15:42)이 늦다 — 늦은 행을 일부러 앞에 둔다
+      h.traj = [
+        trajToday({ volume: 900 }, "20260105", "2026-02-10T06:42:10+00:00"),
+        trajToday({ volume: 850 }, "20260210", "2026-02-10T06:41:14+00:00"),
+      ];
+      const s = await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z"), dryRun: true });
+      expect(s.analyzed).toBe(1);
+      expect(s.todayBarMismatch).toEqual([]);
+      expect(s.todayBarVolumeDiff).toEqual([expect.objectContaining({ symbol: "000001", used: 900 })]);
+      expect(s.todayBarVolumeDiff[0].variants).toHaveLength(2);
+    });
+
+    it("종가가 다르면 그 종목은 건너뛰고 보고한다", async () => {
+      h.traj = [trajToday({}, "20260105"), trajToday({ close: 1076 }, "20260120")];
       const s = await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z") });
       expect(s.analyzed).toBe(0);
       expect(s.kisCalls).toBe(0);
