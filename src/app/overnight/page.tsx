@@ -18,8 +18,8 @@ import { changeDirection, formatGapPct, maArrangement, maGaps } from "./market-s
 import { useMarketState, type IndexState } from "./use-market-state";
 import { persistSkipLabel } from "@/lib/screening/persist-skip-label";
 import { kstClock, savedResultTitle, tradeDateLabel } from "@/lib/screening/saved-result";
-import { AGGRESSIVE_REASON_PREFIX, OVERNIGHT_CRITERIA as C } from "@/lib/screening/overnight-criteria";
-import { recaptureLabel, type RecaptureInfo } from "@/lib/screening/recapture";
+import { AGGRESSIVE_REASON_PREFIX, isTailWarn, OVERNIGHT_CRITERIA as C, TAIL_WARN_RATIO } from "@/lib/screening/overnight-criteria";
+import { captureHistoryLabel, recaptureLabel, type RecaptureInfo } from "@/lib/screening/recapture";
 import { PullbackWatchSection } from "./pullback-watch-section";
 import { SurfaceCard } from "@/components/common/surface-card";
 
@@ -524,6 +524,13 @@ function OvernightScreeningContent() {
                     </div>
                   </div>
 
+                  {/* 첫 포착 이후 맥락(정석·공격형만, 판정 미사용) */}
+                  {stock.classification !== "exclude" && stock.recapture?.kind === "recapture" && stock.recapture.history && (
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400 mb-3" title="저장된 포착 종가 기준, 비용 전 — 판정에 쓰지 않는 표시">
+                      {captureHistoryLabel(stock.recapture.history, stock.price)}
+                    </p>
+                  )}
+
                   {/* 세부 메트릭 (제외 탭이 아닐 때만 렌더링) */}
                   {stock.metrics && (
                     <div className="grid grid-cols-4 gap-2 bg-slate-50 dark:bg-zinc-950 p-3 rounded-xl mb-4 text-center">
@@ -535,10 +542,21 @@ function OvernightScreeningContent() {
                       </div>
                       <div>
                         <div className="text-[10px] text-slate-400 dark:text-zinc-500">윗꼬리 비율</div>
-                        {/* 2026-11-13 부터 판정에 쓰지 않는 참고값이라 통과·미달 색을 입히지 않는다 */}
-                        <div className="text-xs font-bold text-slate-600 dark:text-zinc-300">
+                        {/* 2026-11-13 부터 판정에 쓰지 않는 참고값. 정석·공격형 카드에서 TAIL_WARN_RATIO 이상이면 경고색만 입힌다(41) */}
+                        <div
+                          data-tail-warn={isTailWarn(stock.classification, stock.metrics.tailRatio) || undefined}
+                          title={isTailWarn(stock.classification, stock.metrics.tailRatio) ? `윗꼬리 ${TAIL_WARN_RATIO}% 이상 — 참고값, 판정 미사용` : undefined}
+                          className={`text-xs font-bold ${
+                            isTailWarn(stock.classification, stock.metrics.tailRatio)
+                              ? "text-amber-600 dark:text-amber-400"
+                              : "text-slate-600 dark:text-zinc-300"
+                          }`}
+                        >
                           {stock.metrics.tailRatio.toFixed(1)}%
                         </div>
+                        {stock.classification !== "exclude" && (
+                          <div className="text-[9px] text-slate-400 dark:text-zinc-500">(참고값, 판정 미사용)</div>
+                        )}
                       </div>
                       <div>
                         <div className="text-[10px] text-slate-400 dark:text-zinc-500">테마 신선도</div>

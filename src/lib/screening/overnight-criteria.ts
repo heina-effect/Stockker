@@ -39,5 +39,13 @@ export const OVERNIGHT_CRITERIA = {
   aggressiveVolumeRatio: { min: 150, max: 200 },
 } as const;
 
+// 윗꼬리 참고값에 경고색을 입히는 표시 기준(%) — 판정·분류와 무관하다(2026-11-25, 41)
+export const TAIL_WARN_RATIO = 7;
+
+/** 정석·공격형 카드에서만 쓰는 표시 판단. 제외 탭은 색을 입히지 않는다. */
+export function isTailWarn(classification: string, tailRatio: number): boolean {
+  return classification !== "exclude" && tailRatio >= TAIL_WARN_RATIO;
+}
+
 // 공격형 카드의 마지막 사유 줄 접두어 — 통과 근거가 아니라 "정석이 아닌 이유"(분류 사유)라 화면이 따로 표시한다(2026-11-13)
 export const AGGRESSIVE_REASON_PREFIX = "공격형 사유: ";
