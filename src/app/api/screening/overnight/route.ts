@@ -30,6 +30,8 @@ import { AGGRESSIVE_REASON_PREFIX, OVERNIGHT_CRITERIA as C } from "@/lib/screeni
 import { getRecaptureInfo } from "@/server/screening/recapture";
 import { runPullbackWatch } from "@/server/screening/pullback-run";
 import { withSaveRun } from "@/server/screening/save-run-state";
+import { logObservation, tagSavedItems } from "@/server/screening/screening-tags";
+import type { DisclosureTag } from "@/lib/screening/disclosure-tag";
 import { summarizeUniverse } from "@/lib/screening/universe";
 import { indexDayChange, type IndexDayChange } from "@/app/overnight/market-state";
 import { OVERNIGHT_DISCLAIMER } from "@/lib/screening/saved-result";
@@ -965,12 +967,33 @@ async function runScreening(req: Request, scope: CacheScope) {
             : "";
     const pullback = saveRequested ? await runPullbackAfterSave(saveFailure === "", saveFailure) : undefined;
 
-    // 재포착 표시(정석·공격형만, 판정 미사용). 오늘보다 앞선 items 행 기준
+    // 재포착 표시(정석·공격형만, 판정 미사용). 오늘보다 앞선 items 행 기준. 간격 태그용으로 제외 종목까지 구한다(43)
+    const todayKeyForTags = formatKSTDateCompact(new Date());
     const recaptureMap = await getRecaptureInfo(
-      [...normalBucket, ...aggressiveBucket].map((s) => s.symbol),
-      formatKSTDateCompact(new Date())
+      [...normalBucket, ...aggressiveBucket, ...excludeBucket].map((s) => s.symbol),
+      todayKeyForTags
     );
-    const withRecapture = <T extends { symbol: string }>(s: T) => ({ ...s, recapture: recaptureMap[s.symbol] ?? null });
+
+    // 관찰 카운터와 촉매·간격 태그 — 저장이 모두 성공한 실행만, 눌림 감시 다음에 순서대로(43)
+    let disclosureTags: Record<string, DisclosureTag> = {};
+    let tagsLine: string | undefined;
+    if (saveRequested && saveFailure === "") {
+      await logObservation(todayKeyForTags);
+      try {
+        const r = await tagSavedItems(todayKeyForTags, allBucketsForPersist.map((s) => s.symbol), recaptureMap);
+        disclosureTags = r.tags;
+        tagsLine = r.line;
+        console.log(`[Overnight API] Tags — ${r.line}`);
+      } catch (e) {
+        tagsLine = "failed: run_error";
+        console.error("[Overnight API] Tags — 실패:", (e as Error)?.message || e);
+      }
+    }
+    const withRecapture = <T extends { symbol: string }>(s: T) => ({
+      ...s,
+      recapture: recaptureMap[s.symbol] ?? null,
+      ...(disclosureTags[s.symbol] ? { disclosures: disclosureTags[s.symbol] } : {}),
+    });
 
     return NextResponse.json({
       ok: true,
@@ -979,6 +1002,7 @@ async function runScreening(req: Request, scope: CacheScope) {
       ...(alreadySaved ? { alreadySaved } : {}),
       ...(trajectoryUpdate ? { trajectoryUpdate } : {}),
       ...(pullback !== undefined ? { pullback } : {}),
+      ...(tagsLine !== undefined ? { tags: tagsLine } : {}),
       kosdaqState: {
         value: kosdaqClose,
         change: kosdaqDay?.change ?? null,

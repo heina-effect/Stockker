@@ -20,6 +20,7 @@ import { persistSkipLabel } from "@/lib/screening/persist-skip-label";
 import { kstClock, savedResultTitle, tradeDateLabel } from "@/lib/screening/saved-result";
 import { AGGRESSIVE_REASON_PREFIX, isTailWarn, OVERNIGHT_CRITERIA as C, TAIL_WARN_RATIO } from "@/lib/screening/overnight-criteria";
 import { captureHistoryLabel, recaptureLabel, type RecaptureInfo } from "@/lib/screening/recapture";
+import { disclosureLabel, type DisclosureTag } from "@/lib/screening/disclosure-tag";
 import { PullbackWatchSection } from "./pullback-watch-section";
 import { SurfaceCard } from "@/components/common/surface-card";
 
@@ -34,6 +35,8 @@ interface ScreeningStock {
   reasons: string[];
   // 재포착 표시(정석·공격형만, 판정 미사용). 조회 실패면 null
   recapture?: RecaptureInfo | null;
+  // 촉매 태그(정석·공격형만, 판정 미사용, 43). 저장 실행 뒤 조회분만 있다
+  disclosures?: DisclosureTag;
   metrics?: {
     volumeRatio: number;
     tailRatio: number;
@@ -528,6 +531,11 @@ function OvernightScreeningContent() {
                   {stock.classification !== "exclude" && stock.recapture?.kind === "recapture" && stock.recapture.history && (
                     <p className="text-[11px] text-slate-500 dark:text-zinc-400 mb-3" title="저장된 포착 종가 기준, 비용 전 — 판정에 쓰지 않는 표시">
                       {captureHistoryLabel(stock.recapture.history, stock.price)}
+                    </p>
+                  )}
+                  {stock.classification !== "exclude" && stock.disclosures && (
+                    <p className="text-[11px] text-slate-500 dark:text-zinc-400 -mt-2 mb-3" title={`Open DART 접수분, ${stock.disclosures.checkedAt} 조회 — 판정에 쓰지 않는 표시`}>
+                      {disclosureLabel(stock.disclosures)}
                     </p>
                   )}
 

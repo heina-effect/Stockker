@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { captureHistoryLabel, describeCaptureHistory, describeRecapture, recaptureLabel, tradingDaysBetween, type PastCaptureRow } from "./recapture";
+import { captureHistoryLabel, describeCaptureHistory, describeRecapture, recaptureGap, recaptureLabel, tradingDaysBetween, type PastCaptureRow } from "./recapture";
 import { isTailWarn } from "./overnight-criteria";
 
 // 11/14·15 는 주말, 11/19 다음은 11/20(금) → 11/23(월)
@@ -21,9 +21,9 @@ describe("재포착 표시", () => {
   it("재포착이면 경과 거래일과 직전 분류를 적는다", () => {
     const info = describeRecapture({ date: "20261118", classification: "exclude" }, "20261123", CAL);
     expect(info).toEqual({ kind: "recapture", prevDate: "20261118", prevClassification: "exclude", tradingDaysAgo: 3 });
-    expect(recaptureLabel(info)).toBe("재포착 · 3거래일 전 포착(제외)");
-    expect(recaptureLabel(describeRecapture({ date: "20261120", classification: "normal" }, "20261123", CAL))).toBe("재포착 · 1거래일 전 포착(정석)");
-    expect(recaptureLabel(describeRecapture({ date: "20261117", classification: "aggressive" }, "20261123", CAL))).toBe("재포착 · 4거래일 전 포착(공격형)");
+    expect(recaptureLabel(info)).toBe("재포착 · 3거래일 전 포착(제외) · 간격 1~5");
+    expect(recaptureLabel(describeRecapture({ date: "20261120", classification: "normal" }, "20261123", CAL))).toBe("재포착 · 1거래일 전 포착(정석) · 간격 1~5");
+    expect(recaptureLabel(describeRecapture({ date: "20261117", classification: "aggressive" }, "20261123", CAL))).toBe("재포착 · 4거래일 전 포착(공격형) · 간격 1~5");
   });
 
   it("달력에 없는 날짜면 경과일 대신 날짜를 적는다", () => {
@@ -63,5 +63,15 @@ describe("첫 포착 이후 맥락(41, 판정 미사용)", () => {
     expect(isTailWarn("aggressive", 14.6)).toBe(true);
     expect(isTailWarn("normal", 6.99)).toBe(false);
     expect(isTailWarn("exclude", 20)).toBe(false);
+  });
+});
+
+describe("재포착 간격 구간(43)", () => {
+  const r = (d: number | null) => ({ kind: "recapture" as const, prevDate: "20261101", prevClassification: "exclude", tradingDaysAgo: d });
+  it("경계값을 구간으로 나눈다", () => {
+    expect(recaptureGap({ kind: "first" })).toBe("first");
+    expect([1, 5, 6, 20, 21].map((d) => recaptureGap(r(d)))).toEqual(["1-5", "1-5", "6-20", "6-20", "21+"]);
+    expect(recaptureGap(r(null))).toBeNull();
+    expect(recaptureLabel(r(21))).toBe("재포착 · 21거래일 전 포착(제외) · 간격 21+");
   });
 });

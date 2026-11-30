@@ -84,9 +84,22 @@ export function captureHistoryLabel(h: CaptureHistory, price: number): string {
   return `첫 포착 ${mmdd} · ${won} · ${after} · ${h.captureCount}번째 포착`;
 }
 
+export type RecaptureGap = "first" | "1-5" | "6-20" | "21+";
+
+/** 재포착 간격 구간(2026-11-30, 43). 경과 거래일을 모르면 null. */
+export function recaptureGap(info: RecaptureInfo): RecaptureGap | null {
+  if (info.kind === "first") return "first";
+  const d = info.tradingDaysAgo;
+  if (d === null) return null;
+  return d <= 5 ? "1-5" : d <= 20 ? "6-20" : "21+";
+}
+
+const GAP_LABEL: Record<RecaptureGap, string> = { first: "첫 포착", "1-5": "1~5", "6-20": "6~20", "21+": "21+" };
+
 export function recaptureLabel(info: RecaptureInfo): string {
   if (info.kind === "first") return "첫 포착";
   const cls = CLASS_LABEL[info.prevClassification] ?? info.prevClassification;
   const ago = info.tradingDaysAgo === null ? `${info.prevDate.slice(4, 6)}/${info.prevDate.slice(6, 8)}` : `${info.tradingDaysAgo}거래일 전`;
-  return `재포착 · ${ago} 포착(${cls})`;
+  const gap = recaptureGap(info);
+  return `재포착 · ${ago} 포착(${cls})${gap ? ` · 간격 ${GAP_LABEL[gap]}` : ""}`;
 }

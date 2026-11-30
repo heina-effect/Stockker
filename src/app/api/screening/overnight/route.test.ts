@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   invariant: vi.fn(),
   recordJudgments: vi.fn(),
   pullback: vi.fn(),
+  tags: vi.fn(),
+  observation: vi.fn(),
   stockDetail: null as null | ((...args: unknown[]) => unknown),
   supabase: null as null | { from: (t: string) => { upsert: (...a: unknown[]) => unknown } },
 }));
@@ -45,6 +47,7 @@ vi.mock("@/server/screening/quant-judgment", async (importActual) => ({
 }));
 vi.mock("@/server/screening/trajectory-update", () => ({ runDailyTrajectoryUpdate: h.trajectory }));
 vi.mock("@/server/screening/pullback-run", () => ({ runPullbackWatch: h.pullback }));
+vi.mock("@/server/screening/screening-tags", () => ({ tagSavedItems: h.tags, logObservation: h.observation }));
 vi.mock("@/lib/supabase/client", () => ({ getSupabaseAdmin: () => h.supabase }));
 vi.mock("@/server/screening/recapture", () => ({ getRecaptureInfo: async () => ({}) }));
 vi.mock("@/server/screening/entry-invariant", () => ({ warnEntryDay0Mismatches: h.invariant }));
@@ -258,8 +261,14 @@ describe("GET /api/screening/overnight — 장중 저장 차단", () => {
       vi.setSystemTime(new Date("2026-10-30T06:41:00Z"));
       h.trajectory.mockResolvedValue({ processed: 1, skipped: 0, targets: 1, candidates: 1, todaySkipped: { groups: 0, symbols: 0, reason: null } });
       h.pullback.mockResolvedValue(summary);
+      h.tags.mockResolvedValue({ tags: {}, stored: 0, line: "대상 1" });
+      h.observation.mockResolvedValue(undefined);
     });
-    afterEach(() => h.trajectory.mockReset());
+    afterEach(() => {
+      h.trajectory.mockReset();
+      h.tags.mockReset();
+      h.observation.mockReset();
+    });
 
     it("저장이 성공하면 궤적 갱신까지 끝난 뒤 한 번 돌고, 결과 한 줄을 응답한다", async () => {
       const order: string[] = [];
@@ -273,9 +282,15 @@ describe("GET /api/screening/overnight — 장중 저장 차단", () => {
         order.push(`pullback(saving=${isSaveRunInProgress()})`);
         return summary;
       });
+      h.observation.mockImplementationOnce(async () => void order.push("observation"));
+      h.tags.mockImplementationOnce(async () => {
+        order.push("tags");
+        return { tags: { "000001": { checkedAt: "x", today: "20261030", prev: "20261029", status: "ok", items: [] } }, stored: 1, line: "대상 1" };
+      });
       const r = await call("?save=1");
       expect(r.status).toBe(200);
-      expect(order).toEqual(["save", "trajectory-end", "pullback(saving=true)"]);
+      expect(order).toEqual(["save", "trajectory-end", "pullback(saving=true)", "observation", "tags"]);
+      expect(r.body.tags).toBe("대상 1");
       expect(h.pullback).toHaveBeenCalledTimes(1);
       expect(h.pullback).toHaveBeenCalledWith({ afterSave: true });
       expect(r.body.pullback).toMatch(/^ok \| 대상 92 계산 92 .*오늘 사건 3 /);
@@ -295,6 +310,15 @@ describe("GET /api/screening/overnight — 장중 저장 차단", () => {
       expect(r.status).toBe(200);
       expect(h.pullback).not.toHaveBeenCalled();
       expect(r.body.pullback).toBe(`skipped: ${reason}`);
+      expect(h.tags).not.toHaveBeenCalled();
+      expect(h.observation).not.toHaveBeenCalled();
+    });
+
+    it("태그(DART)가 던져도 저장 응답은 200 이다", async () => {
+      h.tags.mockRejectedValueOnce(new Error("dart down"));
+      const r = await call("?save=1");
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ ok: true, persisted: true, tags: "failed: run_error" });
     });
 
     it("눌림 감시가 던져도 저장 응답은 200 이고 저장 결과도 그대로다", async () => {

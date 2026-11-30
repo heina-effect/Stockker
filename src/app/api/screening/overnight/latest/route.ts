@@ -8,6 +8,8 @@ import {
 import { OVERNIGHT_DISCLAIMER } from "@/lib/screening/saved-result";
 import { getRecaptureInfo } from "@/server/screening/recapture";
 import type { RecaptureInfo } from "@/lib/screening/recapture";
+import { readDisclosureTags } from "@/server/screening/screening-tags";
+import type { DisclosureTag } from "@/lib/screening/disclosure-tag";
 
 export const dynamic = "force-dynamic";
 
@@ -15,7 +17,7 @@ export const dynamic = "force-dynamic";
 // 실행 경로는 GET /api/screening/overnight 그대로다.
 // 저장 컬럼에 없는 값은 만들지 않는다. 등락률은 10/22 이전 저장분에 없어 null 이고, 지수 상태는 market-state 가 따로 준다.
 
-function toStock(item: ScreeningResultItem, recapture?: Record<string, RecaptureInfo>) {
+function toStock(item: ScreeningResultItem, recapture?: Record<string, RecaptureInfo>, disclosures?: Record<string, DisclosureTag>) {
   const { tailRatio, volumeRatio, freshnessCount } = item;
   return {
     symbol: item.symbol,
@@ -25,6 +27,7 @@ function toStock(item: ScreeningResultItem, recapture?: Record<string, Recapture
     classification: item.classification,
     reasons: item.reasons,
     ...(recapture ? { recapture: recapture[item.symbol] ?? null } : {}),
+    ...(disclosures?.[item.symbol] ? { disclosures: disclosures[item.symbol] } : {}),
     // 조회 실패로 제외된 종목은 지표가 없다
     ...(tailRatio == null || volumeRatio == null || freshnessCount == null
       ? {}
@@ -53,10 +56,10 @@ export async function GET() {
     const byClass = (classification: ScreeningResultItem["classification"]) =>
       record.items.filter((item) => item.classification === classification);
     // 재포착 표시는 정석·공격형 카드에만 붙인다(판정 미사용, 35-A)
-    const recapture = await getRecaptureInfo(
-      [...byClass("normal"), ...byClass("aggressive")].map((item) => item.symbol),
-      record.date
-    );
+    const picks = [...byClass("normal"), ...byClass("aggressive")].map((item) => item.symbol);
+    const recapture = await getRecaptureInfo(picks, record.date);
+    // 촉매 태그(43). 021 전·읽기 실패면 비어 있고 공시 줄을 그리지 않는다
+    const disclosures = await readDisclosureTags(record.date, picks);
     return NextResponse.json({
       ...base,
       empty: false,
@@ -64,8 +67,8 @@ export async function GET() {
       savedAt: savedInfo?.savedAt ?? null,
       isToday: record.date === today,
       results: {
-        normal: byClass("normal").map((item) => toStock(item, recapture)),
-        aggressive: byClass("aggressive").map((item) => toStock(item, recapture)),
+        normal: byClass("normal").map((item) => toStock(item, recapture, disclosures)),
+        aggressive: byClass("aggressive").map((item) => toStock(item, recapture, disclosures)),
         exclude: byClass("exclude").map((item) => toStock(item)),
       },
       excludedNotice: byClass("excludedNotice").map((item) => ({
