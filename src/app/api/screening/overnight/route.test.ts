@@ -60,6 +60,9 @@ import { GET } from "./route";
 import { evictCacheByPattern, withDedupeAndCache } from "@/server/kis/cache";
 import { isSaveRunInProgress } from "@/server/screening/save-run-state";
 
+// 오늘(10/30)까지 130봉, 우상향이라 정배열(거시 지표 정상). 지수 조회 실패 가드(44) 를 통과시키는 기본 지수
+const okIndex = Array.from({ length: 130 }, (_, i) => ({ stck_bsop_date: String(20261030 - i), bstp_nmix_prpr: String(1000 - i) }));
+
 async function call(query = "") {
   const res = await GET(new Request(`http://localhost/api/screening/overnight${query}`));
   return { status: res.status, body: await res.json() };
@@ -134,7 +137,7 @@ describe("GET /api/screening/overnight — 장중 저장 차단", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
     h.configured = true;
-    h.indexDaily.mockResolvedValue([]);
+    h.indexDaily.mockResolvedValue(okIndex);
     h.volumeRank.mockResolvedValue([{ mksc_shrn_iscd: "000001", hts_kor_isnm: "테스트", stck_prpr: "10000", prdy_ctrt: "5", acml_tr_pbmn: "2000000000", vol_tnrt: "10" }]);
     h.stockDaily.mockResolvedValue(candles);
     h.searchMaster.mockReturnValue([]);
@@ -159,6 +162,48 @@ describe("GET /api/screening/overnight — 장중 저장 차단", () => {
     expect(h.save).not.toHaveBeenCalled();
     expect(h.upsert).not.toHaveBeenCalled();
     expect(h.trajectory).not.toHaveBeenCalled();
+  });
+
+  // 지수 조회 실패 가드(44)
+  describe("지수 조회 실패·휴장일", () => {
+    beforeEach(() => vi.setSystemTime(new Date("2026-10-30T06:41:00Z")));
+
+    it.each([
+      ["조회가 던짐", () => h.indexDaily.mockRejectedValue(new Error("KIS down"))],
+      ["봉이 없음", () => h.indexDaily.mockResolvedValue([])],
+      ["120봉 미만", () => h.indexDaily.mockResolvedValue(okIndex.slice(0, 60))],
+    ])("저장 실행에서 %s 이면 index_fetch_failed 로 끝내고 저장하지 않는다", async (_, arrange) => {
+      arrange();
+      const r = await call("?save=1");
+      expectFailure(r, "index_fetch_failed");
+      expect(h.upsert).not.toHaveBeenCalled();
+      expect(h.volumeRank).not.toHaveBeenCalled();
+    });
+
+    it("조회 전용이면 계속하고 정석·공격형 사유 첫 줄은 '거시 지표 확인 불가'다", async () => {
+      h.indexDaily.mockRejectedValue(new Error("KIS down"));
+      const r = await call("");
+      expect(r.status).toBe(200);
+      expect(r.body.kosdaqState.reduceWeight).toBeNull();
+      expect(r.body.results).toBeDefined();
+      for (const s of [...r.body.results.normal, ...r.body.results.aggressive]) expect(s.reasons[0]).toBe("거시 지표 확인 불가");
+      expect(h.save).not.toHaveBeenCalled();
+    });
+
+    it("최신 영업일이 오늘이 아니면(휴장일) 저장 실행도 건너뛴다", async () => {
+      h.indexDaily.mockResolvedValue(okIndex.slice(1)); // 최신 봉 20261029
+      const r = await call("?save=1");
+      expect(r.status).toBe(200);
+      expect(r.body).toMatchObject({ ok: true, skipped: true, reason: "not_a_trading_day", latestTradingDate: "20261029", today: "20261030" });
+      expect(h.save).not.toHaveBeenCalled();
+      expect(h.volumeRank).not.toHaveBeenCalled();
+    });
+
+    it("정상일(오늘 봉 130개)이면 기존대로 저장한다", async () => {
+      const r = await call("?save=1");
+      expect(r.body).toMatchObject({ ok: true, persisted: true });
+      expect(h.save).toHaveBeenCalledTimes(1);
+    });
   });
 
   it.each([
@@ -637,7 +682,7 @@ describe("GET /api/screening/overnight — 윗꼬리는 진입 조건이 아니�
     vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.spyOn(console, "log").mockImplementation(() => {});
     h.configured = true;
-    h.indexDaily.mockResolvedValue([]);
+    h.indexDaily.mockResolvedValue(okIndex);
     h.volumeRank.mockResolvedValue([{ mksc_shrn_iscd: "000001", hts_kor_isnm: "테스트", stck_prpr: "10000", prdy_ctrt: "5", acml_tr_pbmn: "2000000000", vol_tnrt: "10" }]);
     h.searchMaster.mockReturnValue([]);
     h.stockDetail = async () => ({ vol_tnrt: "10" });

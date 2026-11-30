@@ -149,7 +149,8 @@ async function runScreening(req: Request, scope: CacheScope) {
   let excludeBucket: any[] = [];
   let excludedNotice: { symbol: string; name: string; reason: string; entryClose: number }[] = [];
   let analyzedSymbols = new Set<string>();
-  let reduceWeight = false;
+  // 지수 조회가 실패하거나 120봉 미만이면 null — false(정상)로 두지 않는다(44)
+  let reduceWeight: boolean | null = null;
   let kosdaqClose = 0;
   // 전일 대비 — 이평선 계산용으로 받은 지수 일봉의 직전 봉 종가로 계산한다(추가 호출 없음, 2026-11-13)
   let kosdaqDay: IndexDayChange | null = null;
@@ -163,7 +164,7 @@ async function runScreening(req: Request, scope: CacheScope) {
     let kosdaqMAState = { ma5: 0, ma20: 0, ma60: 0, ma120: 0 };
     let kospiClose = 0;
     let kospiMAState: { ma5: number; ma20: number; ma60: number; ma120: number } | null = null;
-    let kospiReduceWeight = false;
+    let kospiReduceWeight: boolean | null = null;
 
     try {
       const [kosdaqIndexDaily, kospiIndexDaily] = await Promise.all([
@@ -233,6 +234,13 @@ async function runScreening(req: Request, scope: CacheScope) {
         latestTradingDate,
         today: todayKST,
       });
+    }
+
+    // 지수 조회 실패 가드(44) — 최신 영업일을 모르면 위 거래일 가드가 통과돼 휴장일에 직전 거래일 값을 그날 날짜로
+    // 저장할 수 있다. 거시 판정(120봉)도 못 한다. 07-03 이 이 경로로 kosdaq_value 0·reduce_weight false 로 저장됐다.
+    // 저장 실행은 끝내고, 조회 전용은 "거시 지표 확인 불가"로 계속한다.
+    if (saveRequested && !isDebug && (!latestTradingDate || reduceWeight === null)) {
+      return screeningFailed("index_fetch_failed");
     }
 
     // 실전 시세 자격증명(KIS_APP_KEY_PROD)이 없으면 실패로 끝낸다.
@@ -684,10 +692,11 @@ async function runScreening(req: Request, scope: CacheScope) {
       const aggressiveByVolume =
         volumeRatio >= C.aggressiveVolumeRatio.min && volumeRatio < C.aggressiveVolumeRatio.max;
       const freshnessRefReason = `테마 신선도 ${freshnessCount}/4 (참고값, 판정 미사용)`;
-      const weightSuggestion = reduceWeight ? 0.5 : 1.0;
+      const weightSuggestion = reduceWeight === false ? 1.0 : 0.5;
+      const macroReason = reduceWeight === null ? "거시 지표 확인 불가" : reduceWeight ? "거시 지표 불안정" : "거시 지표 정상";
 
       const normalReasons = [
-        reduceWeight ? "거시 지표 불안정" : "거시 지표 정상",
+        macroReason,
         "주봉·일봉 정배열 충족",
         `거래량 급증(${volumeRatio.toFixed(0)}%)`,
         tailDataMissing ? "윗꼬리 계산 불가 (참고값, 판정 미사용)" : `윗꼬리 ${tailRatio.toFixed(1)}% (참고값, 판정 미사용)`,
@@ -700,7 +709,7 @@ async function runScreening(req: Request, scope: CacheScope) {
       // 공격형도 실제 근거를 다 적고, 정석이 아닌 이유는 마지막 줄에 따로 적는다(2026-11-13).
       // 예전에는 거시 지표 문구와 정배열 문구가 양자택일이라 reduceWeight 면 정배열 통과가 화면에서 사라졌다.
       const aggressiveReasons = [
-        reduceWeight ? "거시 지표 불안정" : "거시 지표 정상",
+        macroReason,
         "주봉·일봉 정배열 충족",
         `거래량 ${volumeRatio.toFixed(0)}%`,
         tailDataMissing ? "윗꼬리 계산 불가 (참고값, 판정 미사용)" : `윗꼬리 ${tailRatio.toFixed(1)}% (참고값, 판정 미사용)`,
@@ -872,7 +881,7 @@ async function runScreening(req: Request, scope: CacheScope) {
       ];
       const { supabaseSaved } = await saveScreeningResult({
         date: todayKey,
-        reduceWeight,
+        reduceWeight: reduceWeight !== false, // 저장 실행은 null 이면 위에서 끝난다
         kosdaqValue: kosdaqClose,
         items: persistedItems,
       });
