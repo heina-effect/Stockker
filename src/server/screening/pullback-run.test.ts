@@ -21,7 +21,8 @@ vi.mock("@/lib/supabase/client", () => ({
   }),
 }));
 
-import { kstHHMM, PullbackRunRefused, runPullbackWatch } from "./pullback-run";
+import { PullbackRunRefused, runPullbackWatch } from "./pullback-run";
+import { withSaveRun } from "./save-run-state";
 
 // 30봉 기반(ATR 10) + 3봉 상승 + 눌림 2봉, 마지막 봉(20260210)이 23.6 선에 처음 닿는다
 function kisBars() {
@@ -56,10 +57,21 @@ describe("runPullbackWatch", () => {
     h.traj = [trajToday()];
   });
 
-  it("KST 16:05 전에는 돌지 않는다", async () => {
-    expect(kstHHMM(new Date("2026-02-10T07:04:00Z"))).toBe(1604);
-    await expect(runPullbackWatch({ now: new Date("2026-02-10T07:04:00Z") })).rejects.toBeInstanceOf(PullbackRunRefused);
-    expect(h.daily).not.toHaveBeenCalled();
+  it("저장 실행이 진행 중이면 수동 실행은 거절하고, 저장 실행이 이어 부르면 돈다", async () => {
+    await withSaveRun(async () => {
+      await expect(runPullbackWatch({ now: new Date("2026-02-10T06:42:00Z") })).rejects.toBeInstanceOf(PullbackRunRefused);
+      expect(h.daily).not.toHaveBeenCalled();
+      const s = await runPullbackWatch({ now: new Date("2026-02-10T06:43:00Z"), afterSave: true });
+      expect(s.analyzed).toBe(1);
+    });
+    h.daily.mockClear();
+    await runPullbackWatch({ now: new Date("2026-02-10T06:44:00Z"), dryRun: true }); // 끝나면 풀린다
+    expect(h.daily).toHaveBeenCalledTimes(1);
+  });
+
+  it("16:05 고정 가드는 없다 — 그날 궤적 행이 있으면 15:44 에도 돈다", async () => {
+    const s = await runPullbackWatch({ now: new Date("2026-02-10T06:44:00Z") });
+    expect(s.written).not.toBeNull();
   });
 
   it("16:05 이후 실행: 종목당 KIS 1회, 그날 사건만 넣고 사건은 ON CONFLICT DO NOTHING", async () => {
@@ -132,12 +144,19 @@ describe("runPullbackWatch", () => {
       expect(h.upserts).toHaveLength(0);
     });
 
-    it("오늘 궤적 행이 없으면 계산하지 않고 '오늘 봉 없음'으로 센다(KIS 로 채우지 않는다)", async () => {
-      h.traj = [];
+    it("그 종목의 오늘 궤적 행만 없으면 계산하지 않고 '오늘 봉 없음'으로 센다(KIS 로 채우지 않는다)", async () => {
+      h.traj = [{ ...trajToday(), symbol: "000002" }]; // 다른 종목의 오늘 행은 있다
       const s = await runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z") });
       expect(s.todayBarMissing).toEqual(["000001"]);
       expect(s.analyzed).toBe(0);
       expect(h.daily).not.toHaveBeenCalled();
+    });
+
+    it("그날 궤적 행이 하나도 없으면 실행을 거절한다(저장 전·휴장일)", async () => {
+      h.traj = [];
+      await expect(runPullbackWatch({ now: new Date("2026-02-10T07:05:00Z") })).rejects.toBeInstanceOf(PullbackRunRefused);
+      expect(h.daily).not.toHaveBeenCalled();
+      expect(h.upserts).toHaveLength(0);
     });
   });
 });

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { nextFibLevel } from "@/lib/screening/pullback";
 
 // 재돌파 대기(2026-11-23, 36). 오버나이트 분류와 별개다 — 최근 30거래일 포착 종목 중 눌림 구간에 있는 종목.
-// 저장된 스냅샷만 읽는다(16:05 이후 수동 실행 결과). 판정·권유가 아니라 관찰 목록이다.
+// 저장된 스냅샷만 읽는다(15:41 저장 실행 뒤 이어 돈 결과, 41). 판정·권유가 아니라 관찰 목록이다.
 
 interface WatchItem {
   symbol: string;

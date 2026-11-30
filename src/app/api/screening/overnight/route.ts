@@ -28,6 +28,8 @@ import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { isRateLimitError, withRateLimitRetry } from "@/server/screening/rate-limit-retry";
 import { AGGRESSIVE_REASON_PREFIX, OVERNIGHT_CRITERIA as C } from "@/lib/screening/overnight-criteria";
 import { getRecaptureInfo } from "@/server/screening/recapture";
+import { runPullbackWatch } from "@/server/screening/pullback-run";
+import { withSaveRun } from "@/server/screening/save-run-state";
 import { summarizeUniverse } from "@/lib/screening/universe";
 import { indexDayChange, type IndexDayChange } from "@/app/overnight/market-state";
 import { OVERNIGHT_DISCLAIMER } from "@/lib/screening/saved-result";
@@ -91,7 +93,34 @@ export async function GET(req: Request) {
     );
   }
   const scope = createCacheScope(fresh);
-  return runInCacheScope(scope, () => runScreening(req, scope));
+  const run = () => runInCacheScope(scope, () => runScreening(req, scope));
+  // 저장 실행 중에는 수동 눌림 감시를 거절한다(2026-11-25, 41)
+  return searchParams.get("save") === "1" ? withSaveRun(run) : run();
+}
+
+// 저장 실행이 성공으로 끝난 뒤 눌림 감시를 이어 돌리고 응답에 적을 한 줄을 만든다(41).
+// 여기서 난 실패는 저장 결과·응답 상태에 영향을 주지 않는다.
+async function runPullbackAfterSave(saveOk: boolean, skipReason: string): Promise<string> {
+  if (!saveOk) {
+    console.log(`[Overnight API] Pullback — 건너뜀 (${skipReason})`);
+    return `skipped: ${skipReason}`;
+  }
+  try {
+    const s = await runPullbackWatch({ afterSave: true });
+    const events = Object.values(s.todayEvents).reduce((a, b) => a + b, 0);
+    const line =
+      `대상 ${s.universe} 계산 ${s.analyzed} 오늘 봉 없음 ${s.todayBarMissing.length} 불일치 ${s.todayBarMismatch.length} ` +
+      `거래량 차이 ${s.todayBarVolumeDiff.length} 실패 ${s.failed.length} / 오늘 사건 ${events} / KIS ${s.kisCalls}회 ${s.durationMs}ms`;
+    if (!s.ok) {
+      console.error(`[Overnight API] Pullback — 저장 실패 ${s.writeError} | ${line}`);
+      return `failed: write_error | ${line}`;
+    }
+    console.log(`[Overnight API] Pullback — ok | ${line}`);
+    return `ok | ${line}`;
+  } catch (e) {
+    console.error("[Overnight API] Pullback — 실패:", (e as Error)?.message || e);
+    return "failed: run_error";
+  }
 }
 
 async function runScreening(req: Request, scope: CacheScope) {
@@ -826,6 +855,10 @@ async function runScreening(req: Request, scope: CacheScope) {
       console.log(`[Overnight API] Persist skipped (${persistSkippedReason}, savedAt=${alreadySaved?.savedAt ?? "-"}) — view only.`);
     }
 
+    // 눌림 감시를 이어 돌릴 수 있는가 — 분류 저장·day0 궤적·궤적 갱신이 모두 성공해야 한다(41)
+    let screeningSaved = false;
+    let day0Saved = false;
+
     // 백테스트 집계를 위해 당일 스크리닝 결과를 영속 저장 (Redis 우선, 폴백 단계는 storage.ts 참고)
     if (persisted) try {
       const todayKey = formatKSTDateCompact(new Date());
@@ -841,6 +874,7 @@ async function runScreening(req: Request, scope: CacheScope) {
         kosdaqValue: kosdaqClose,
         items: persistedItems,
       });
+      screeningSaved = supabaseSaved === true;
       // 판정 기록 — 저장이 된 실행만 남긴다. persisted 가 곧 저장 창 판정이라 허용 시각도 같다
       if (supabaseSaved) await recordQuantJudgments(buildQuantJudgmentRows(todayKey, dataFetchedAt, allBucketsForPersist));
     } catch (e) {
@@ -894,11 +928,13 @@ async function runScreening(req: Request, scope: CacheScope) {
           });
         }
         
+        if (trajectoryPayloads.length === 0) day0Saved = true; // 쓸 day0 가 없는 날(전부 분석 보류)
         if (trajectoryPayloads.length > 0) {
           const { error } = await supabase.from("stock_trajectory").upsert(trajectoryPayloads, { onConflict: "symbol,discovery_date,trade_date" });
           if (error) {
             console.error("[Overnight API] Failed to upsert day0 trajectories:", error);
           } else {
+            day0Saved = true;
             console.log(`[Overnight API] Successfully upserted ${trajectoryPayloads.length} day0 trajectories with indicators`);
             // 불변식: 방금 저장한 스크리닝 항목 entry_close 와 day0 종가가 같아야 한다(다르면 경고만)
             await warnEntryDay0Mismatches(supabase, trajectoryPayloads.map((p) => ({ symbol: p.symbol, date: todayKey })), "overnight");
@@ -917,6 +953,18 @@ async function runScreening(req: Request, scope: CacheScope) {
       console.error("[Overnight API] Trajectory update failed:", (e as Error)?.message || e);
     }
 
+    // 눌림 감시 — 저장 실행이 끝난 뒤 같은 요청 안에서 순서대로(병렬 금지, 2026-11-25 41)
+    const saveFailure = !persisted
+      ? (persistSkippedReason ?? "not_persisted")
+      : !screeningSaved
+        ? "screening_save_failed"
+        : !day0Saved
+          ? "day0_save_failed"
+          : !trajectoryUpdate
+            ? "trajectory_update_failed"
+            : "";
+    const pullback = saveRequested ? await runPullbackAfterSave(saveFailure === "", saveFailure) : undefined;
+
     // 재포착 표시(정석·공격형만, 판정 미사용). 오늘보다 앞선 items 행 기준
     const recaptureMap = await getRecaptureInfo(
       [...normalBucket, ...aggressiveBucket].map((s) => s.symbol),
@@ -930,6 +978,7 @@ async function runScreening(req: Request, scope: CacheScope) {
       ...(persisted ? {} : { persistSkippedReason, unsaved }),
       ...(alreadySaved ? { alreadySaved } : {}),
       ...(trajectoryUpdate ? { trajectoryUpdate } : {}),
+      ...(pullback !== undefined ? { pullback } : {}),
       kosdaqState: {
         value: kosdaqClose,
         change: kosdaqDay?.change ?? null,

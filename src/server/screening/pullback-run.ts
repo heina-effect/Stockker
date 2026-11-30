@@ -3,10 +3,12 @@ import "server-only";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { getDomesticStockDailyAdjustedRecent } from "@/server/kis/rest-client";
 import { formatKSTDateCompact } from "@/server/screening/storage";
+import { isSaveRunInProgress } from "@/server/screening/save-run-state";
 import { simulateWatch, triggerPrices, type Bar, type PullbackEvent, type Rally, type WatchSnapshot, type WatchState } from "@/lib/screening/pullback";
 
 /**
- * 눌림 감시 하루 실행(2026-11-23, 36). 수동 실행만 있다 — 자동 예약은 없다.
+ * 눌림 감시 하루 실행(2026-11-23, 36). 15:41 저장 실행이 성공으로 끝난 뒤 같은 요청 안에서 이어 돈다(2026-11-25, 41).
+ * 수동 실행(POST /api/screening/pullback/run)도 있다 — 그날 궤적 행이 있고 저장 실행이 진행 중이 아닐 때만 돈다.
  *
  * 1. 최근 30거래일 overnight_screening_items 의 종목(분류 무관)
  * 2. 종목마다 어제까지 봉은 KIS 일봉(수정주가) 1회, 오늘 봉은 stock_trajectory 의 오늘 행(15:41 저장 실행이 쓴 OHLCV) → simulateWatch
@@ -18,15 +20,7 @@ import { simulateWatch, triggerPrices, type Bar, type PullbackEvent, type Rally,
  */
 
 export const PULLBACK_UNIVERSE_TRADING_DAYS = 30;
-export const PULLBACK_MIN_KST_HHMM = 1605; // 확정 종가(15:30) 뒤, 저장 창(15:40~16:00) 뒤
 const DAILY_WINDOW_CALENDAR_DAYS = 120; // 한 번 호출로 약 80봉 — ATR 21봉 + 걷기 45봉
-
-export function kstHHMM(at: Date): number {
-  const p = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false }).formatToParts(at);
-  const h = Number(p.find((x) => x.type === "hour")?.value);
-  const m = Number(p.find((x) => x.type === "minute")?.value);
-  return h * 100 + m;
-}
 
 export interface PullbackRunSummary {
   ok: boolean;
@@ -95,16 +89,30 @@ function toBarsBefore(raw: any[], today: string): Bar[] {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
-export async function runPullbackWatch(opts: { dryRun?: boolean; now?: Date } = {}): Promise<PullbackRunSummary> {
+/** afterSave: 저장 실행이 스스로 이어 부를 때만 true — 진행 중 표시는 자기 자신이라 검사하지 않는다. */
+export async function runPullbackWatch(
+  opts: { dryRun?: boolean; now?: Date; afterSave?: boolean } = {}
+): Promise<PullbackRunSummary> {
   const now = opts.now ?? new Date();
   const dryRun = opts.dryRun === true;
-  if (kstHHMM(now) < PULLBACK_MIN_KST_HHMM) {
-    throw new PullbackRunRefused(`KST ${PULLBACK_MIN_KST_HHMM} 이후에만 실행한다`);
+  if (!opts.afterSave && isSaveRunInProgress()) {
+    throw new PullbackRunRefused("저장 실행이 진행 중이다 — 끝난 뒤에 실행한다");
   }
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("supabase_not_configured");
   const today = formatKSTDateCompact(now);
   const t0 = Date.now();
+
+  // 그날 궤적 행이 없으면(저장 전·휴장일·저장 실패) KIS 를 부르지 않고 거절한다
+  const { data: todayRows, error: todayErr } = await supabase
+    .from("stock_trajectory")
+    .select("symbol")
+    .eq("trade_date", today)
+    .limit(1);
+  if (todayErr) throw todayErr;
+  if (!todayRows || todayRows.length === 0) {
+    throw new PullbackRunRefused(`${today} 궤적 행이 없다 — 저장 실행 뒤에만 실행한다`);
+  }
 
   // 1. 대상
   const { data: cal, error: calErr } = await supabase
