@@ -2,6 +2,22 @@
   "permissions": {
     "allow": [
       "Bash(curl -s \"http://localhost:3000/api/screening/overnight?debug=true\" -o /tmp/screen_res4.json -w \"HTTP %{http_code}\\\\n\" --max-time 180)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)",
+      "Bash(git push *)"
     ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "filesystem": {
+      "allowWrite": ["/tmp", "/private/tmp"],
+      "denyRead": ["~/.ssh", "~/.aws"]
+    },
+    "network": {
+      "allowedDomains": ["github.com", "registry.npmjs.org"]
+    }
   }
 }
