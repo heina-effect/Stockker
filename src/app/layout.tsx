@@ -6,8 +6,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Toaster } from "@/components/ui/sonner";
 
 export const metadata: Metadata = {
-  title: "Stockker - Live Stock Dashboard",
-  description: "Real-time stock dashboard baseline using Next.js 15",
+  title: { default: "Stockker", template: "%s | Stockker" },
+  description: "국내 주식 리서치 대시보드",
 };
 
 export default function RootLayout({

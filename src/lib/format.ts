@@ -34,6 +34,7 @@ export const formatPercent = (value: number, includeSign = true): string => {
 export const formatTime = (date: Date | string): string => {
   const d = typeof date === "string" ? new Date(date) : date;
   return d.toLocaleTimeString("ko-KR", {
+    timeZone: "Asia/Seoul",
     hour12: false,
     hour: "2-digit",
     minute: "2-digit",

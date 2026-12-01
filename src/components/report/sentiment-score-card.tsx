@@ -50,7 +50,7 @@ export function SentimentScoreCard({ symbol }: { symbol: string }) {
           <h3 className="font-bold text-slate-900 dark:text-zinc-50">AI 감성 점수</h3>
           <span className="text-[10px] text-slate-400 flex items-center gap-1 mt-1">
             <Clock className="w-3 h-3" />
-            {new Date(data.generatedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}
+            {new Date(data.generatedAt).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}
           </span>
         </div>
         <div className={`px-4 py-2 text-sm font-bold rounded-full ${

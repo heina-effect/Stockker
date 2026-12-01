@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import { DashboardHeader } from "@/components/home/dashboard-header";
 import { BookmarksResearchBoard } from "@/components/workflows/bookmarks-research-board";
+
+export const metadata: Metadata = { title: "북마크 리포트" };
 
 export default function BookmarksResearchPage() {
   return (

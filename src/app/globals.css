@@ -68,20 +68,26 @@ body {
   min-height: 100%;
 }
 
+/* font-family 는 두지 않는다 — 레이어 밖 규칙이라 layout 의 font-sans(@layer utilities)를 덮는다 */
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
 }
 
 /* 스크롤바를 시각적으로만 숨김 — 스크롤 동작(휠/트랙패드/드래그)은 그대로 유지된다.
-   /overnight/tracking 칸반 컬럼 내부 스크롤 및 칸반 전체 가로 스크롤에 사용. */
+   /overnight 탭 줄처럼 넘칠 일이 드문 곳에만 쓴다. */
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }
 .no-scrollbar {
-  -ms-overflow-style: none;
   scrollbar-width: none;
+}
+
+/* 얇은 스크롤바 — 옆에 더 있다는 단서와 잡을 손잡이를 남긴다. /overnight/tracking 칸반에 사용.
+   scrollbar-width 를 모르는 구형 Safari(18.2 미만)는 기본 스크롤바를 그대로 보여 준다. */
+.thin-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: var(--muted-foreground) transparent;
 }
 
 /* 새로 조회 완료 표시 — 새 값이 들어왔음을 알린다 */

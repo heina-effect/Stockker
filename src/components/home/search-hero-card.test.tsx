@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { SearchHeroCard } from "./search-hero-card";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 
@@ -86,6 +86,103 @@ describe("SearchHeroCard Regression Test", () => {
     fireEvent.submit(input.closest("form")!);
 
     expect(LocalStorageAdapter.addRecentSearch).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+  // 응답을 손으로 풀 수 있는 fetch. 호출 순서대로 resolve 함수를 모은다.
+  function deferredFetch() {
+    const pending: Array<(results: unknown[]) => void> = [];
+    vi.stubGlobal("fetch", vi.fn(() => new Promise((resolve) => {
+      pending.push((results) => resolve({ json: async () => ({ ok: true, results }) }));
+    })));
+    return pending;
+  }
+  const SAMSUNG = { symbol: "005930", name: "삼성전자", type: "stock", market: "KOSPI" };
+  const SAMSUNG_BIO = { symbol: "207940", name: "삼성바이오로직스", type: "stock", market: "KOSPI" };
+
+  it("ignores a late response for an older query (response reversal)", async () => {
+    const pending = deferredFetch();
+    render(<SearchHeroCard />);
+    const input = screen.getByLabelText("종목 또는 섹터 검색");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "삼" } });
+    fireEvent.change(input, { target: { value: "삼성바" } });
+
+    await act(async () => pending[1]([SAMSUNG_BIO]));
+    await act(async () => pending[0]([SAMSUNG]));
+
+    expect(screen.getByText("삼성바이오로직스")).toBeTruthy();
+    expect(screen.queryByText("삼성전자")).toBeNull();
+    expect(screen.getByRole("status").textContent).toBe("검색 결과 1건");
+    vi.unstubAllGlobals();
+  });
+
+  it("does not refill results after the input is cleared", async () => {
+    const pending = deferredFetch();
+    render(<SearchHeroCard />);
+    const input = screen.getByLabelText("종목 또는 섹터 검색");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "삼" } });
+    fireEvent.change(input, { target: { value: "" } });
+    await act(async () => pending[0]([SAMSUNG]));
+
+    fireEvent.change(input, { target: { value: "x" } });
+    // 새 질의의 응답 전에는 이전 결과가 보이지 않고 로딩만 보인다
+    expect(screen.queryByText("삼성전자")).toBeNull();
+    expect(screen.getByText("분석 대상을 찾는 중...")).toBeTruthy();
+    vi.unstubAllGlobals();
+  });
+
+  it("does not submit a previous query's result while a new search is pending", async () => {
+    const { LocalStorageAdapter } = await import("@/lib/user-storage/local-adapter");
+    const pending = deferredFetch();
+    render(<SearchHeroCard />);
+    const input = screen.getByLabelText("종목 또는 섹터 검색");
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "삼" } });
+    await act(async () => pending[0]([SAMSUNG]));
+    expect(screen.getByText("삼성전자")).toBeTruthy();
+
+    fireEvent.change(input, { target: { value: "삼성바" } });
+    fireEvent.submit(input.closest("form")!);
+    expect(LocalStorageAdapter.addRecentSearch).not.toHaveBeenCalled();
+
+    // 직전 응답이 늦게 끝나도 로딩이 먼저 꺼지지 않는다
+    expect(screen.getByRole("status").textContent).toBe("검색 중");
+    await act(async () => pending[1]([SAMSUNG_BIO]));
+    fireEvent.submit(input.closest("form")!);
+    expect(LocalStorageAdapter.addRecentSearch).toHaveBeenCalledWith(SAMSUNG_BIO);
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps select and watchlist buttons separate and keyboard reachable", async () => {
+    const { LocalStorageAdapter } = await import("@/lib/user-storage/local-adapter");
+    const pending = deferredFetch();
+    render(<SearchHeroCard />);
+    const input = screen.getByLabelText("종목 또는 섹터 검색");
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "삼" } });
+    await act(async () => pending[0]([SAMSUNG, SAMSUNG_BIO]));
+
+    const addButton = screen.getByLabelText("삼성바이오로직스 관심 종목 추가");
+    expect(addButton.parentElement?.closest("button")).toBeNull();
+
+    // 아래 화살표: 입력창 → 첫 결과 → 둘째 결과, 포커스가 옮겨 가도 목록은 열려 있다
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    const first = document.activeElement as HTMLElement;
+    expect(first.textContent).toContain("삼성전자");
+    fireEvent.keyDown(first, { key: "ArrowDown" });
+    expect(document.activeElement?.textContent).toContain("삼성바이오로직스");
+    expect(screen.getByText("삼성전자")).toBeTruthy();
+
+    // 결과 선택은 버튼 기본 동작(클릭)으로 처리된다
+    fireEvent.click(document.activeElement as HTMLElement);
+    expect(LocalStorageAdapter.addRecentSearch).toHaveBeenCalledWith(SAMSUNG_BIO);
+
+    // 위 화살표로 입력창 복귀, Escape 로 닫힘
+    fireEvent.keyDown(first, { key: "ArrowUp" });
+    expect(document.activeElement).toBe(input);
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByText("삼성전자")).toBeNull();
     vi.unstubAllGlobals();
   });
 });

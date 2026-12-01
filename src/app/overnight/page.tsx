@@ -271,7 +271,7 @@ function OvernightScreeningContent() {
       : "저장된 선별 결과 없음";
   const fetchedAtMs = dataFetchedAt ? new Date(dataFetchedAt).getTime() : null;
   const fetchedTimeStr = dataFetchedAt
-    ? new Date(dataFetchedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+    ? new Date(dataFetchedAt).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : "";
 
   return (

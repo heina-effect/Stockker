@@ -3,10 +3,16 @@ import { SectorAISection } from "@/components/sectors/sector-ai-section";
 import { SectorMarketSignalCard } from "@/components/sectors/sector-market-signal-card";
 import { SECTOR_UNIVERSE } from "@/data/sectors/taxonomy";
 import { notFound } from "next/navigation";
+import type { Metadata } from "next";
 import { getSectorSnapshot } from "@/server/research/snapshots/sector-snapshot-manager";
 
 interface SectorPageProps {
   params: Promise<{ sectorId: string }>;
+}
+
+export async function generateMetadata({ params }: SectorPageProps): Promise<Metadata> {
+  const sector = SECTOR_UNIVERSE[(await params).sectorId];
+  return { title: sector ? `${sector.name} 섹터 분석` : "섹터 분석" };
 }
 
 export default async function SectorReportPage({ params }: SectorPageProps) {

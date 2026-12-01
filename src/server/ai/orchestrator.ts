@@ -350,7 +350,7 @@ export async function aiGenerateHomeIntelligence(recentSources?: any[]) {
       ? `Recent curated sources:\n${recentSources.map(s => `- [${s.provider}] ${s.title} (${s.symbol})`).join('\n')}\n\n`
       : "";
 
-    const s1Prompt = `Korean stock market intelligence extraction. Today's date: ${new Date().toLocaleDateString("ko-KR")}.
+    const s1Prompt = `Korean stock market intelligence extraction. Today's date: ${new Date().toLocaleDateString("ko-KR", { timeZone: "Asia/Seoul" })}.
 
 ${sourceContext}Generate raw candidate data for a Korean stock market home dashboard.
 Use only source-grounded signals when recent curated sources are provided.

@@ -149,7 +149,7 @@ export const LiveMarketProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                 }
                 
                 chart.push({ 
-                    time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), 
+                    time: new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false }), 
                     price: currentPrice 
                 });
 
@@ -269,7 +269,7 @@ export const LiveMarketProvider: React.FC<{ children: React.ReactNode }> = ({ ch
                     let updatedChart = existing.chart;
                     // Always try to keep some history even if not selected, but only update active chart points for selected
                     if (symbol === selectedSymbol) {
-                        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                        const time = new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
                         updatedChart = [...existing.chart, { time, price }].slice(-50);
                     }
 
@@ -316,7 +316,7 @@ export const LiveMarketProvider: React.FC<{ children: React.ReactNode }> = ({ ch
 
                     let updatedChart = existing.chart;
                     if (symbol === selectedSymbol) {
-                        const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+                        const time = new Date().toLocaleTimeString("en-GB", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit", hour12: false });
                         updatedChart = [...existing.chart, { time, price: data.value }].slice(-50);
                     }
 

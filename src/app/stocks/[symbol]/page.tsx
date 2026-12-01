@@ -10,9 +10,16 @@ import { AnalystOpinionCard } from "@/components/report/analyst-opinion-card";
 import { isUnsupportedStockSymbol } from "@/lib/stocks/listing-status";
 import { getServerStockName } from "@/lib/stocks/search-master";
 import { notFound } from "next/navigation";
+import type { Metadata } from "next";
 
 interface ReportPageProps {
   params: Promise<{ symbol: string }>;
+}
+
+export async function generateMetadata({ params }: ReportPageProps): Promise<Metadata> {
+  const symbol = (await params).symbol;
+  const name = getServerStockName(symbol);
+  return { title: name === symbol ? `${symbol} 리포트` : `${name}(${symbol}) 리포트` };
 }
 
 export default async function StockReportPage({ params }: ReportPageProps) {

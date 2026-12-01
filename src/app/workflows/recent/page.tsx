@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import { DashboardHeader } from "@/components/home/dashboard-header";
 import { RecentResearchBoard } from "@/components/workflows/recent-research-board";
+
+export const metadata: Metadata = { title: "최근 본 종목" };
 
 export default function RecentResearchPage() {
   return (

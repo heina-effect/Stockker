@@ -49,7 +49,7 @@
 
 폰트: `--font-sans`(시스템 산세리프 + Noto Sans KR), `--font-mono`(SFMono 계열). `body` 규칙에는 `font-family: Arial, Helvetica, sans-serif` 가 별도로 적혀 있으나, `layout.tsx` 의 `<body>` 에 `font-sans` 클래스가 붙어 있어 실제로는 클래스 쪽이 적용된다.
 
-그 외 커스텀 클래스: `.no-scrollbar` 1개.
+그 외 커스텀 클래스: `.no-scrollbar`(overnight 탭 줄), `.thin-scrollbar`(tracking 칸반) 2개.
 
 ### 1-3. 선언 대비 실제 사용 — 시맨틱 토큰 사용 횟수
 

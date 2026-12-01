@@ -70,7 +70,7 @@ export function TrendIssuesCard() {
               <div className="flex items-center justify-between">
                 <div className="flex items-center text-[10px] text-slate-400 dark:text-zinc-500 gap-1">
                   <Clock className="w-3 h-3" />
-                  {new Date(issue.timestamp).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}
+                  {new Date(issue.timestamp).toLocaleTimeString("ko-KR", { timeZone: "Asia/Seoul", hour: "2-digit", minute: "2-digit" })}
                 </div>
                 {issue.trendStrength && <TrendBar strength={issue.trendStrength} />}
               </div>

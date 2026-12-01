@@ -1,5 +1,8 @@
+import type { Metadata } from "next";
 import { DashboardHeader } from "@/components/home/dashboard-header";
 import { WatchlistResearchBoard } from "@/components/workflows/watchlist-research-board";
+
+export const metadata: Metadata = { title: "관심 종목 리서치" };
 
 export default function WatchlistResearchPage() {
   return (

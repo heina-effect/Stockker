@@ -18,6 +18,7 @@ export function formatChange(num: number): string {
 export function formatTime(isoString: string): string {
   if (!isoString) return "";
   return new Date(isoString).toLocaleTimeString("ko-KR", { 
+    timeZone: "Asia/Seoul",
     hour: "2-digit", 
     minute: "2-digit",
     second: "2-digit",

@@ -338,11 +338,13 @@ function CaptureInfo({
 }
 
 function StarButton({
+  name,
   isFavorite,
   pending,
   onToggle,
   className = "",
 }: {
+  name: string;
   isFavorite: boolean;
   pending: boolean;
   onToggle: () => void;
@@ -350,12 +352,15 @@ function StarButton({
 }) {
   return (
     <button
+      type="button"
       onClick={onToggle}
       disabled={pending}
       className={`flex-shrink-0 disabled:opacity-50 ${className}`}
-      aria-label="즐겨찾기 토글"
+      aria-label={`${name} 즐겨찾기`}
+      aria-pressed={isFavorite}
     >
       <Star
+        aria-hidden="true"
         className={`w-4 h-4 transition-colors ${
           isFavorite ? "fill-amber-500 text-amber-500" : "text-slate-400 dark:text-zinc-700 hover:text-amber-400"
         }`}
@@ -406,7 +411,7 @@ function CompactCard({
           다투지 않도록 종목명/수익률을 별도 줄로 분리(칸반 좁은 컬럼 폭에서 텍스트 겹침 방지) */}
       <div className="flex items-center gap-1.5 min-w-0">
         {favorite && (
-          <StarButton isFavorite={favorite.isFavorite} pending={favorite.pending} onToggle={favorite.onToggle} />
+          <StarButton name={name} isFavorite={favorite.isFavorite} pending={favorite.pending} onToggle={favorite.onToggle} />
         )}
         <Link
           href={`/stocks/${symbol}`}
@@ -1199,13 +1204,16 @@ export default function TrackingPage() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-zinc-500 pointer-events-none" />
             <input
               type="text"
+              aria-label="추적 종목 검색"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="종목명 또는 코드 검색..."
-              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-50 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500 dark:focus:border-indigo-500 transition-colors"
+              className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-50 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500 dark:focus:border-indigo-400 dark:focus:ring-indigo-400 transition-colors"
             />
           </div>
           <button
+            type="button"
+            aria-pressed={favoriteOnly}
             onClick={() => setFavoriteOnly((v) => !v)}
             className={`inline-flex items-center gap-1.5 text-sm font-semibold px-3 py-2 rounded-lg border transition-colors flex-shrink-0 ${
               favoriteOnly
@@ -1213,7 +1221,7 @@ export default function TrackingPage() {
                 : "border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400 hover:border-slate-300 dark:hover:border-zinc-700"
             }`}
           >
-            <Star className={`w-3.5 h-3.5 ${favoriteOnly ? "fill-amber-500 text-amber-500" : ""}`} />
+            <Star aria-hidden="true" className={`w-3.5 h-3.5 ${favoriteOnly ? "fill-amber-500 text-amber-500" : ""}`} />
             즐겨찾기만
           </button>
         </div>
@@ -1348,9 +1356,9 @@ export default function TrackingPage() {
           <>
             {/* 데스크톱(sm 이상): 4컬럼 칸반. 컬럼은 min-w-[220px] 아래로 줄어들지 않고, 화면이
                 좁아 4개를 다 못 담으면 컬럼이 깨지는 대신 칸반 전체가 가로 스크롤된다(스크롤바는
-                시각적으로만 숨김, no-scrollbar). 컬럼 내부 카드 목록도 세로 스크롤은 유지하되
-                스크롤바만 숨긴다. 드래그 앤 드롭 없음. */}
-            <div className="hidden sm:block overflow-x-auto no-scrollbar">
+                얇게 표시, thin-scrollbar). 컬럼 내부 카드 목록도 세로 스크롤은 유지하되
+                스크롤바도 얇게 표시한다. 드래그 앤 드롭 없음. */}
+            <div className="hidden sm:block overflow-x-auto thin-scrollbar">
               <div className="flex gap-3 items-start pb-1">
                 {SECTION_ORDER.map((verdict) => {
                   const sectionItems = sortSectionItems(
@@ -1384,7 +1392,7 @@ export default function TrackingPage() {
                         )}
                       </div>
 
-                      <div className="flex flex-col gap-2 mt-3 max-h-[calc(100vh-320px)] min-h-[120px] overflow-y-auto no-scrollbar pr-1">
+                      <div className="flex flex-col gap-2 mt-3 max-h-[calc(100vh-320px)] min-h-[120px] overflow-y-auto thin-scrollbar pr-1">
                         {sectionItems.length === 0 ? (
                           <div className="py-8 border border-dashed border-slate-200 dark:border-zinc-800 rounded-xl text-center text-xs text-slate-400 dark:text-zinc-500">
                             해당 없음
