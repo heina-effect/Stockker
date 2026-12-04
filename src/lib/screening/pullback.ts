@@ -361,7 +361,8 @@ export const WATCH_NOTE = {
   fallingSavedDays: 3, // 최근 저장일 3번 연속 종가 하락(직전 저장일 대비) — 저장일 4개가 필요하다
 } as const;
 
-export type WatchTag = "long_sideways" | "falling" | "stale_capture" | "above_a";
+// "이미 A 위"는 넣지 않는다 — A 가 오늘 봉을 포함한 눌림 구간 최고가라 종가가 A 를 넘을 수 없다(48 확인)
+export type WatchTag = "long_sideways" | "falling" | "stale_capture";
 
 export function stopLossNote(
   pullbackLow: number | null,
@@ -384,9 +385,6 @@ export function watchTags(s: {
   peakDays: number | null;
   captureDays: number | null;
   closes: number[];
-  close: number;
-  rebreak: number | null;
-  hasRebreakEvent: boolean;
 }): WatchTag[] {
   const tags: WatchTag[] = [];
   if (s.peakDays !== null && s.peakDays >= WATCH_NOTE.longSidewaysDays) tags.push("long_sideways");
@@ -394,6 +392,34 @@ export function watchTags(s: {
   const tail = s.closes.slice(-(n + 1));
   if (tail.length === n + 1 && tail.every((c, i) => i === 0 || c < tail[i - 1])) tags.push("falling");
   if (s.captureDays !== null && s.captureDays >= WATCH_NOTE.staleCaptureDays) tags.push("stale_capture");
-  if (s.rebreak !== null && s.close > s.rebreak && !s.hasRebreakEvent) tags.push("above_a");
   return tags;
+}
+
+/**
+ * 재돌파 대기 묶음(49). 표시 순서만 정한다 — 판정·사건 기준과 무관.
+ * ready(대기) = 꼬리표 없음 그리고 손절 폭 큼 아님. 나머지는 caution(주의).
+ */
+export type WatchGroup = "ready" | "caution";
+const CAUTION_ORDER = ["falling", "long_sideways", "stale_capture", "wide_stop"] as const;
+
+export function watchGroup(tags: WatchTag[], stopLoss: { wide: boolean } | null): WatchGroup {
+  return tags.length === 0 && !stopLoss?.wide ? "ready" : "caution";
+}
+
+type Sortable = { tags: WatchTag[]; stopLoss: { wide: boolean } | null; triggers: { rebreakPct: number } | null };
+
+function cautionRank(it: Sortable): number {
+  const flags: string[] = [...it.tags, ...(it.stopLoss?.wide ? ["wide_stop"] : [])];
+  return Math.min(...flags.map((f) => CAUTION_ORDER.indexOf(f as (typeof CAUTION_ORDER)[number])).filter((i) => i >= 0), CAUTION_ORDER.length);
+}
+
+const rebreakPct = (it: Sortable) => it.triggers?.rebreakPct ?? Infinity;
+
+/** ready 는 재돌파가까지 % 가 작은 순, caution 은 꼬리표 우선순위(하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼) 다음 같은 기준. */
+export function splitWatchGroups<T extends Sortable>(items: T[]): { ready: T[]; caution: T[] } {
+  const ready = items.filter((it) => watchGroup(it.tags, it.stopLoss) === "ready").sort((a, b) => rebreakPct(a) - rebreakPct(b));
+  const caution = items
+    .filter((it) => watchGroup(it.tags, it.stopLoss) === "caution")
+    .sort((a, b) => cautionRank(a) - cautionRank(b) || rebreakPct(a) - rebreakPct(b));
+  return { ready, caution };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atrBefore, detectRallyEndingAt, nextFibLevel, simulateWatch, stopLossNote, triggerPrices, watchTags, type Bar } from "./pullback";
+import { atrBefore, detectRallyEndingAt, nextFibLevel, simulateWatch, splitWatchGroups, stopLossNote, triggerPrices, watchGroup, watchTags, type Bar } from "./pullback";
 
 // SFA반도체(036540) 확정 일봉(수정주가) 2026-09-01~11-20, 2026-11-23 KIS 조회값을 고정했다.
 // 코드 동작 확인용이다. 이 결과에 맞춰 기준값을 바꾸지 않는다(36).
@@ -336,7 +336,7 @@ describe("stopLossNote (48)", () => {
 });
 
 describe("watchTags (48)", () => {
-  const base = { peakDays: 3, captureDays: 5, closes: [100, 101, 100, 99], close: 99, rebreak: 120, hasRebreakEvent: false };
+  const base = { peakDays: 3, captureDays: 5, closes: [100, 101, 100, 99] };
   it("해당 없음이면 빈 배열(정상 대기)", () => {
     expect(watchTags(base)).toEqual([]);
   });
@@ -354,12 +354,35 @@ describe("watchTags (48)", () => {
     expect(watchTags({ ...base, closes: [104, 103, 103, 101] })).toEqual([]);
     expect(watchTags({ ...base, closes: [103, 102, 101] })).toEqual([]);
   });
-  it("종가 > A 인데 rebreak 사건이 없을 때만 이미 A 위", () => {
-    expect(watchTags({ ...base, close: 120 })).toEqual([]);
-    expect(watchTags({ ...base, close: 121 })).toEqual(["above_a"]);
-    expect(watchTags({ ...base, close: 121, hasRebreakEvent: true })).toEqual([]);
-  });
   it("달력에 없어 경과일이 null 이면 그 꼬리표는 붙이지 않는다", () => {
     expect(watchTags({ ...base, peakDays: null, captureDays: null })).toEqual([]);
+  });
+});
+
+describe("splitWatchGroups (49)", () => {
+  const it_ = (name: string, tags: any[], wide: boolean, pct: number | null) => ({
+    name,
+    tags,
+    stopLoss: { wide },
+    triggers: pct === null ? null : { rebreakPct: pct },
+  });
+  it("꼬리표 없음·손절 폭 큼 아님만 대기, 재돌파가까지 % 작은 순(없으면 끝)", () => {
+    const { ready, caution } = splitWatchGroups([it_("c", [], false, 5), it_("a", [], false, 1), it_("n", [], false, null), it_("w", [], true, 0)]);
+    expect(ready.map((x) => x.name)).toEqual(["a", "c", "n"]);
+    expect(caution.map((x) => x.name)).toEqual(["w"]);
+  });
+  it("주의는 하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼, 같으면 % 작은 순", () => {
+    const { caution } = splitWatchGroups([
+      it_("wide", [], true, 1),
+      it_("stale", ["stale_capture"], false, 1),
+      it_("side2", ["long_sideways"], false, 9),
+      it_("side1", ["long_sideways", "stale_capture"], true, 2),
+      it_("fall", ["stale_capture", "falling"], false, 50),
+    ]);
+    expect(caution.map((x) => x.name)).toEqual(["fall", "side1", "side2", "stale", "wide"]);
+  });
+  it("watchGroup: 손절 정보가 없으면 꼬리표로만 정한다", () => {
+    expect(watchGroup([], null)).toBe("ready");
+    expect(watchGroup(["falling"], null)).toBe("caution");
   });
 });

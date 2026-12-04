@@ -5,7 +5,7 @@ import { getDomesticStockDailyAdjustedRecent } from "@/server/kis/rest-client";
 import { formatKSTDateCompact } from "@/server/screening/storage";
 import { isSaveRunInProgress } from "@/server/screening/save-run-state";
 import { getTradingDaysBetween } from "@/server/screening/trading-calendar";
-import { simulateWatch, stopLossNote, triggerPrices, watchTags, type Bar, type WatchTag, type PullbackEvent, type Rally, type WatchSnapshot, type WatchState } from "@/lib/screening/pullback";
+import { simulateWatch, stopLossNote, triggerPrices, watchGroup, watchTags, type Bar, type WatchGroup, type WatchTag, type PullbackEvent, type Rally, type WatchSnapshot, type WatchState } from "@/lib/screening/pullback";
 
 /**
  * 눌림 감시 하루 실행(2026-11-23, 36). 15:41 저장 실행이 성공으로 끝난 뒤 같은 요청 안에서 이어 돈다(2026-11-25, 41).
@@ -324,6 +324,7 @@ export interface PullbackWatchItem {
   peakDays: number | null; // 고점 후 경과 거래일. 달력에 없으면 null
   captureDays: number | null; // 마지막 포착 후 경과 거래일
   tags: WatchTag[];
+  group: WatchGroup; // 표 묶음(49): ready = 꼬리표 없음·손절 폭 큼 아님
   recent: { date: string; state: string; depth: number | null; close: number }[]; // 최근 저장일 이력(최대 5, 오래된 → 최근)
   latestEvent: { type: string; date: string } | null;
 }
@@ -352,7 +353,6 @@ export async function getPullbackWatchList(): Promise<{ date: string | null; ite
   const list = (rows || []) as any[];
   const symbols = list.map((r) => r.symbol);
   const latestEvent = new Map<string, { type: string; date: string }>();
-  const rebroken = new Set<string>(); // symbol|rally_id
   const rallyOf = new Map<string, { atr20: number; startDate: string; peakDate: string; startLow: number; peak: number }>();
   const captureOf = new Map<string, { price: number | null; classification: string }>(); // symbol|date
   const history = new Map<string, Map<string, { state: string; depth: number | null; close: number }>>();
@@ -381,7 +381,6 @@ export async function getPullbackWatchList(): Promise<{ date: string | null; ite
       const row = list.find((r) => r.symbol === e.symbol);
       if (!row || row.rally_id !== e.rally_id) continue;
       if (!latestEvent.has(e.symbol)) latestEvent.set(e.symbol, { type: e.type, date: e.date });
-      if (e.type === "rebreak") rebroken.add(`${e.symbol}|${e.rally_id}`);
     }
     const captureDates = [...new Set(list.map((r) => r.last_capture_date).filter(Boolean))] as string[];
     if (captureDates.length) {
@@ -435,6 +434,8 @@ export async function getPullbackWatchList(): Promise<{ date: string | null; ite
       const peakDays = daysSince(rally?.peakDate);
       const captureDays = daysSince(r.last_capture_date);
       const cap = r.last_capture_date ? captureOf.get(`${r.symbol}|${r.last_capture_date}`) : undefined;
+      const stopLoss = stopLossNote(pullbackLow, triggers);
+      const tags = watchTags({ peakDays, captureDays, closes });
       return {
         symbol: r.symbol,
         name: r.name ?? null,
@@ -450,17 +451,11 @@ export async function getPullbackWatchList(): Promise<{ date: string | null; ite
         close,
         atr20,
         triggers,
-        stopLoss: stopLossNote(pullbackLow, triggers),
+        stopLoss,
         peakDays,
         captureDays,
-        tags: watchTags({
-          peakDays,
-          captureDays,
-          closes,
-          close,
-          rebreak: triggers?.rebreak ?? pullbackHigh,
-          hasRebreakEvent: rebroken.has(`${r.symbol}|${r.rally_id}`),
-        }),
+        tags,
+        group: watchGroup(tags, stopLoss),
         recent,
         latestEvent: latestEvent.get(r.symbol) ?? null,
       };

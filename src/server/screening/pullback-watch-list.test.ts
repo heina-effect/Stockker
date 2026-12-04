@@ -88,6 +88,7 @@ describe("getPullbackWatchList (48)", () => {
     expect(a.stopLoss).toMatchObject({ price: 1000, bHidden: false, wide: false });
     expect(a.stopLoss!.vsA).toBeCloseTo((1000 / 1100 - 1) * 100, 6);
     expect(a.tags).toEqual(["falling"]);
+    expect(a.group).toBe("caution");
     expect(a.recent.map((x) => x.date)).toEqual(["20261130", "20261201", "20261202", "20261203", "20261204"]);
 
     expect(b.lastCapture).toEqual({ date: "20261120", price: null, classification: "exclude" });
@@ -95,6 +96,7 @@ describe("getPullbackWatchList (48)", () => {
     // B = 1000 + 200 = 1200 ≥ A = 1100 → B 숨김
     expect(b.stopLoss).toMatchObject({ bHidden: true, vsB: null });
     expect(b.tags).toEqual(["long_sideways"]);
+    expect(b.group).toBe("caution");
     expect(b.recent.map((x) => x.date)).toEqual(["20261130", "20261201", "20261202", "20261204"]);
   });
 });
