@@ -1,8 +1,6 @@
 {
   "permissions": {
-    "allow": [
-      "Bash(curl -s \"http://localhost:3000/api/screening/overnight?debug=true\" -o /tmp/screen_res4.json -w \"HTTP %{http_code}\\\\n\" --max-time 180)"
-    ],
+    "allow": [],
     "deny": [
       "Read(./.env)",
       "Read(./.env.*)",

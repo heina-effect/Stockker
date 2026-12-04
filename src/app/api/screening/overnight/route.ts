@@ -31,6 +31,7 @@ import { getRecaptureInfo } from "@/server/screening/recapture";
 import { runPullbackWatch } from "@/server/screening/pullback-run";
 import { withSaveRun } from "@/server/screening/save-run-state";
 import { logObservation, tagSavedItems } from "@/server/screening/screening-tags";
+import { writeDailySnapshot } from "@/server/ops/daily-snapshot";
 import type { DisclosureTag } from "@/lib/screening/disclosure-tag";
 import { summarizeUniverse } from "@/lib/screening/universe";
 import { indexDayChange, type IndexDayChange } from "@/app/overnight/market-state";
@@ -997,6 +998,8 @@ async function runScreening(req: Request, scope: CacheScope) {
         tagsLine = "failed: run_error";
         console.error("[Overnight API] Tags — 실패:", (e as Error)?.message || e);
       }
+      // 일일 스냅샷 파일(48) — 태그·관찰 다음. 실패해도 저장 결과는 그대로다(writeDailySnapshot 이 예외를 삼킨다)
+      console.log(`[Overnight API] Daily snapshot — ${await writeDailySnapshot(todayKeyForTags)}`);
     }
     const withRecapture = <T extends { symbol: string }>(s: T) => ({
       ...s,

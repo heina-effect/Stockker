@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atrBefore, detectRallyEndingAt, nextFibLevel, simulateWatch, triggerPrices, type Bar } from "./pullback";
+import { atrBefore, detectRallyEndingAt, nextFibLevel, simulateWatch, stopLossNote, triggerPrices, watchTags, type Bar } from "./pullback";
 
 // SFA반도체(036540) 확정 일봉(수정주가) 2026-09-01~11-20, 2026-11-23 KIS 조회값을 고정했다.
 // 코드 동작 확인용이다. 이 결과에 맞춰 기준값을 바꾸지 않는다(36).
@@ -309,5 +309,57 @@ describe("눌림 감시 — 트리거 가격(37)", () => {
 
   it("고점 당일처럼 눌림 구간이 없으면 없다", () => {
     expect(triggerPrices({ pullbackLow: null, pullbackHigh: null, close: 1000 }, 10)).toBeNull();
+  });
+});
+
+describe("stopLossNote (48)", () => {
+  it("손절가는 눌림 최저가, A·B 대비 %", () => {
+    const s = stopLossNote(950, { rebound: 1000, rebreak: 1000 * (950 / 900) });
+    expect(s!.price).toBe(950);
+    expect(s!.vsA).toBeCloseTo(-10, 6);
+    expect(s!.vsB).toBeCloseTo(-5, 6);
+  });
+  it("A 대비 −10% 는 손절 폭 큼이 아니고, 그보다 멀면 큼", () => {
+    expect(stopLossNote(900, { rebound: 950, rebreak: 1000 })!.wide).toBe(false);
+    expect(stopLossNote(899, { rebound: 950, rebreak: 1000 })!.wide).toBe(true);
+  });
+  it("B ≥ A 면 B 를 숨기고 B 대비 % 도 없다", () => {
+    const eq = stopLossNote(900, { rebound: 1000, rebreak: 1000 });
+    expect(eq!.bHidden).toBe(true);
+    expect(eq!.vsB).toBeNull();
+    expect(stopLossNote(900, { rebound: 999, rebreak: 1000 })!.bHidden).toBe(false);
+  });
+  it("눌림 최저가나 트리거가 없으면 null", () => {
+    expect(stopLossNote(null, { rebound: 1, rebreak: 2 })).toBeNull();
+    expect(stopLossNote(900, null)).toBeNull();
+  });
+});
+
+describe("watchTags (48)", () => {
+  const base = { peakDays: 3, captureDays: 5, closes: [100, 101, 100, 99], close: 99, rebreak: 120, hasRebreakEvent: false };
+  it("해당 없음이면 빈 배열(정상 대기)", () => {
+    expect(watchTags(base)).toEqual([]);
+  });
+  it("고점 후 10거래일부터 장기 횡보", () => {
+    expect(watchTags({ ...base, peakDays: 9 })).toEqual([]);
+    expect(watchTags({ ...base, peakDays: 10 })).toEqual(["long_sideways"]);
+  });
+  it("마지막 포착 20거래일부터 포착 오래됨", () => {
+    expect(watchTags({ ...base, captureDays: 19 })).toEqual([]);
+    expect(watchTags({ ...base, captureDays: 20 })).toEqual(["stale_capture"]);
+  });
+  it("저장일 4개에서 3번 연속 종가 하락이면 하락 지속, 같은 값이나 3개뿐이면 아님", () => {
+    expect(watchTags({ ...base, closes: [104, 103, 102, 101] })).toEqual(["falling"]);
+    expect(watchTags({ ...base, closes: [999, 104, 103, 102, 101] })).toEqual(["falling"]);
+    expect(watchTags({ ...base, closes: [104, 103, 103, 101] })).toEqual([]);
+    expect(watchTags({ ...base, closes: [103, 102, 101] })).toEqual([]);
+  });
+  it("종가 > A 인데 rebreak 사건이 없을 때만 이미 A 위", () => {
+    expect(watchTags({ ...base, close: 120 })).toEqual([]);
+    expect(watchTags({ ...base, close: 121 })).toEqual(["above_a"]);
+    expect(watchTags({ ...base, close: 121, hasRebreakEvent: true })).toEqual([]);
+  });
+  it("달력에 없어 경과일이 null 이면 그 꼬리표는 붙이지 않는다", () => {
+    expect(watchTags({ ...base, peakDays: null, captureDays: null })).toEqual([]);
   });
 });

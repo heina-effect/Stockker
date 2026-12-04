@@ -349,3 +349,51 @@ export function triggerPrices(
     rebreakPct: (rebreak / s.close - 1) * 100,
   };
 }
+
+/**
+ * 재돌파 대기 표 보조 칸(2026-12-04, 48). 표시·관찰용 사실만 — 판정·사건 기준에는 쓰지 않는다.
+ * 손절가 = 눌림 최저가. % 는 A(재돌파가)·B(반등 확인가) 대비. B ≥ A 면 눌림 폭이 1 ATR 미만이라 B 를 보이지 않는다.
+ */
+export const WATCH_NOTE = {
+  wideStopPct: -10, // A 대비 손절 폭이 이보다 멀면(더 작으면) "손절 폭 큼"
+  longSidewaysDays: 10, // 고점 후 경과 거래일 ≥ 10
+  staleCaptureDays: 20, // 마지막 포착 후 경과 거래일 ≥ 20
+  fallingSavedDays: 3, // 최근 저장일 3번 연속 종가 하락(직전 저장일 대비) — 저장일 4개가 필요하다
+} as const;
+
+export type WatchTag = "long_sideways" | "falling" | "stale_capture" | "above_a";
+
+export function stopLossNote(
+  pullbackLow: number | null,
+  triggers: { rebound: number; rebreak: number } | null
+): { price: number; vsA: number; vsB: number | null; wide: boolean; bHidden: boolean } | null {
+  if (pullbackLow === null || !triggers || !(triggers.rebreak > 0)) return null;
+  const bHidden = triggers.rebound >= triggers.rebreak;
+  const vsA = (pullbackLow / triggers.rebreak - 1) * 100;
+  return {
+    price: pullbackLow,
+    vsA,
+    vsB: bHidden || !(triggers.rebound > 0) ? null : (pullbackLow / triggers.rebound - 1) * 100,
+    wide: vsA < WATCH_NOTE.wideStopPct,
+    bHidden,
+  };
+}
+
+/** closes: 이 종목의 최근 저장일 종가, 오래된 → 최근. 저장일이 빠진 종목은 호출부가 짧게 넘긴다. */
+export function watchTags(s: {
+  peakDays: number | null;
+  captureDays: number | null;
+  closes: number[];
+  close: number;
+  rebreak: number | null;
+  hasRebreakEvent: boolean;
+}): WatchTag[] {
+  const tags: WatchTag[] = [];
+  if (s.peakDays !== null && s.peakDays >= WATCH_NOTE.longSidewaysDays) tags.push("long_sideways");
+  const n = WATCH_NOTE.fallingSavedDays;
+  const tail = s.closes.slice(-(n + 1));
+  if (tail.length === n + 1 && tail.every((c, i) => i === 0 || c < tail[i - 1])) tags.push("falling");
+  if (s.captureDays !== null && s.captureDays >= WATCH_NOTE.staleCaptureDays) tags.push("stale_capture");
+  if (s.rebreak !== null && s.close > s.rebreak && !s.hasRebreakEvent) tags.push("above_a");
+  return tags;
+}
