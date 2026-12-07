@@ -60,6 +60,18 @@ describe("퀀트 신호 트래커 헤드라인", () => {
     vi.restoreAllMocks();
   });
 
+  it("칸반의 강세와 약세에 각각 빨강과 파랑을 표시한다", async () => {
+    const item = { symbol: "000002", name: "관찰종목", discoveryDate: "20261105", daysAfter: 1, entryClose: 1000, currentClose: 1000, returnPct: 0, verdict: "watching", stage: "primary", isFavorite: false, captureCount: 1, captureDates: [], captureHistory: [], maxReturnPct: null, minReturnPct: null, priorCycleEntryDates: [] };
+    global.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ ...body, items: [item] }) })) as any;
+    render(<TrackingPage />);
+    for (const [label, color] of [["강세 지속", "red"], ["약세 전환", "blue"]]) {
+      const heading = await screen.findByRole("heading", { name: new RegExp(label) });
+      expect(heading.querySelector("span")?.className).toContain(`bg-${color}-500`);
+      expect(heading.closest("section")?.className).toContain(`border-${color}-200`);
+      expect(heading.closest("section")?.className).toContain(`dark:border-${color}-500/40`);
+    }
+  });
+
   it("건수만 쓰고 승률·손익비·Kelly 는 없다", async () => {
     render(<TrackingPage />);
     expect(await screen.findByText(/퀀트 신호 트래커 12건/)).toBeTruthy();
