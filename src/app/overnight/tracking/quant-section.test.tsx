@@ -71,7 +71,7 @@ describe("퀀트 신호 트래커 헤드라인", () => {
 
   it("숫자를 쓰지 않는 이유를 응답 값으로 적는다", async () => {
     render(<TrackingPage />);
-    expect(await screen.findByText("결과 10건으로는 한 건에 크게 흔들립니다(최고 1건 제외 -3.81%, 최저 1건 제외 +1.33%). 건수만 표시합니다")).toBeTruthy();
+    expect((await screen.findByText(/결과 10건으로는/)).textContent).toBe("결과 10건으로는 한 건에 크게 흔들립니다(최고 1건 제외 -3.81%, 최저 1건 제외 +1.33%). 건수만 표시합니다");
   });
 
   it("분해표는 접혀 있고 펼치면 나온다", async () => {
@@ -89,7 +89,9 @@ describe("퀀트 신호 트래커 헤드라인", () => {
     render(<TrackingPage />);
     await open(/통계 근거 보기/);
     const line = screen.getByText("당일 포함(incl_today)").closest("tr") as HTMLElement;
-    expect(within(line).getByText("통계 불가 — -5.35%, +0.86%")).toBeTruthy();
+    expect(line.textContent).toContain("통계 불가 — -5.35%, +0.86%");
+    expect(within(line).getByText("-5.35%").className).toContain("text-blue-700");
+    expect(within(line).getByText("+0.86%").className).toContain("text-red-700");
     const empty = screen.getByText("16시 이후").closest("tr") as HTMLElement;
     expect(within(empty).getByText("통계 불가")).toBeTruthy();
   });
@@ -127,7 +129,7 @@ describe("퀀트 신호 트래커 헤드라인", () => {
     await open(/통계 근거 보기/);
     expect(document.body.textContent).not.toContain("40.5%");
     await open(/재구성 표본 1건 보기/);
-    expect(screen.getByText(/결과 42건 · 17승 25패 · 승률 40.5% · 손익비 0.94 · 기대값 -0.26% · 비용 후 -0.52%/)).toBeTruthy();
+    expect(screen.getByText(/결과 42건 · 17승 25패/).textContent).toContain("승률 40.5% · 손익비 0.94 · 기대값 -0.26% · 비용 후 -0.52%");
     expect(screen.getByText(/조건을 검증하는 표본으로 쓸 수 없습니다/)).toBeTruthy();
     expect(screen.getByText("옛종목")).toBeTruthy();
   });

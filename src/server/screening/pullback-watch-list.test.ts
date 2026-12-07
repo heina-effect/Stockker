@@ -19,6 +19,7 @@ vi.mock("@/lib/supabase/client", () => ({
         eq: (c: string, v: string) => ((rows = rows.filter((r) => r[c] === v)), q),
         in: (c: string, vs: string[]) => ((rows = rows.filter((r) => vs.includes(r[c]))), q),
         gte: (c: string, v: string) => ((rows = rows.filter((r) => r[c] >= v)), q),
+        lt: (c: string, v: string) => ((rows = rows.filter((r) => r[c] < v)), q),
         lte: (c: string, v: string) => ((rows = rows.filter((r) => r[c] <= v)), q),
         order: (c: string, o?: { ascending?: boolean }) => ((rows = rows.sort((a, b) => (o?.ascending === false ? -1 : 1) * String(a[c]).localeCompare(String(b[c])))), q),
         limit: (n: number) => ((lim = n), q),
@@ -55,6 +56,10 @@ describe("getPullbackWatchList (48)", () => {
         watch("20261204", "000002", 1040, { rally_id: "20261113-20261120" }),
         // rally 상태는 목록에서 빠진다
         watch("20261204", "000003", 1000, { state: "rally" }),
+        // 전날(12-03) 목록에 있다가 빠진 종목: 오늘 broken / 오늘 행 없음(포착 창 밖)
+        watch("20261203", "000004", 900),
+        watch("20261204", "000004", 800, { state: "broken" }),
+        watch("20261203", "000005", 900, { state: "deep" }),
       ],
       pullback_rallies: [
         { symbol: "000001", rally_id: "20261120-20261123", atr20: 50, start_date: "20261120", peak_date: "20261123", start_low: 900, peak: 1200 },
@@ -98,5 +103,26 @@ describe("getPullbackWatchList (48)", () => {
     expect(b.tags).toEqual(["long_sideways"]);
     expect(b.group).toBe("caution");
     expect(b.recent.map((x) => x.date)).toEqual(["20261130", "20261201", "20261202", "20261204"]);
+  });
+
+  it("직전 저장일 대비 변화: 전날 묶음, 새로 들어온 종목, 빠진 종목과 이유", async () => {
+    // 000001 을 전날 대기로 만든다: 11-30 종가를 낮춰 12-03 기준으로는 3연속 하락이 아니게(오늘은 하락 지속)
+    h.tables.pullback_watch = h.tables.pullback_watch.map((r) => (r.symbol === "000001" && r.date === "20261130" ? { ...r, close: 1085 } : r));
+    const r = await getPullbackWatchList();
+    const [a, b] = r.items;
+    expect(a.prevGroup).toBe("ready");
+    expect(a.group).toBe("caution");
+    // 000002 는 12-03 에 행이 없어 새로 들어온 종목
+    expect(b.prevGroup).toBeNull();
+    expect(r.change).toEqual({
+      prevDate: "20261203",
+      prevReady: 3, // 000004·000005 는 상승 구간 행이 없어 손절 정보가 없고 꼬리표도 없어 대기로 셈
+      prevCaution: 0,
+      newCount: 1,
+      dropped: [
+        { symbol: "000004", name: "종목000004", prevGroup: "ready", reason: "broken" },
+        { symbol: "000005", name: "종목000005", prevGroup: "ready", reason: "out_of_window" },
+      ],
+    });
   });
 });

@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { DashboardHeader } from "@/components/home/dashboard-header";
-import { Activity, ArrowLeft, ChevronDown, ChevronUp, Info, Search, Star, XCircle } from "lucide-react";
+import { SignedValues } from "../signed-values";
+import { OvernightHeader } from "../overnight-header";
+import { Activity, FlaskConical, ChevronDown, ChevronUp, Info, Search, Star, XCircle } from "lucide-react";
 import {
   judgedTimeBucket,
   MIN_STAT_RESULTS,
@@ -161,33 +163,33 @@ const volumeBasisLabel = (item: { judgedAt: string }) =>
  */
 const SECTION_META: Record<
   Verdict,
-  { title: string; sortHint: string; hasReference: boolean; dot: string; frame: string }
+  { title: string; sortHint: string; condition: string; dot: string; frame: string }
 > = {
   stopLoss: {
     title: "약세 전환",
     sortHint: "낙폭 큰 순",
-    hasReference: true,
+    condition: "포착가 대비 −10% 이하",
     dot: "bg-rose-500",
     frame: "border-rose-200 dark:border-rose-500/40",
   },
   hold: {
     title: "강세 지속",
     sortHint: "상승폭 큰 순",
-    hasReference: true,
+    condition: "포착가 대비 +10% 이상",
     dot: "bg-blue-500",
     frame: "border-blue-200 dark:border-blue-500/40",
   },
   neutral: {
     title: "혼조",
     sortHint: "최근 포착순",
-    hasReference: true,
+    condition: "−10% 초과, +10% 미만",
     dot: "bg-amber-500",
     frame: "border-amber-200 dark:border-amber-500/40",
   },
   watching: {
     title: "판단 대기",
     sortHint: "최근 포착순",
-    hasReference: false,
+    condition: "포착 후 2거래일 미만",
     dot: "bg-slate-400 dark:bg-zinc-600",
     frame: "border-slate-200 dark:border-zinc-700",
   },
@@ -195,13 +197,12 @@ const SECTION_META: Record<
 
 const SECTION_ORDER: Verdict[] = ["watching", "neutral", "hold", "stopLoss"];
 
-/** 판정 규칙 정의 (하드코딩 상수). 제작자 본인 대상 화면이라 용어 설명·목적 서술은 생략하고
- * 판정 규칙만 간결하게 제공한다. */
+// 포착 후 경과 거래일과 등락률 경계는 tracking API의 verdict 조건을 따른다.
 const READ_GUIDE = {
   criteria: [
-    { verdict: "약세 전환", condition: "포착 후 2거래일차부터 -10% 초과 하락", meaning: "회복 확률이 낮은 구간" },
-    { verdict: "강세 지속", condition: "포착 후 2거래일차부터 +10% 초과 상승", meaning: "추가 상승 가능성이 높은 구간" },
-    { verdict: "혼조", condition: "그 사이", meaning: "방향성 불명확" },
+    { verdict: "약세 전환", condition: "포착 후 2거래일차부터 −10% 이하", meaning: "포착가보다 10% 이상 하락" },
+    { verdict: "강세 지속", condition: "포착 후 2거래일차부터 +10% 이상", meaning: "포착가보다 10% 이상 상승" },
+    { verdict: "혼조", condition: "포착 후 2거래일차부터 −10% 초과, +10% 미만", meaning: "두 기준 사이에서 등락" },
     { verdict: "판단 대기", condition: "포착 후 2거래일차 이전", meaning: "판단 유보" },
   ],
 };
@@ -223,25 +224,6 @@ function sortSectionItems(verdict: Verdict, sectionItems: TrackingItem[]): Track
     sorted.sort((a, b) => b.discoveryDate.localeCompare(a.discoveryDate));
   }
   return sorted;
-}
-
-// 색상 규칙: 현재가 > 포착가 = 빨강, 현재가 < 포착가 = 파랑, 동일 = 기본. 예상수익률 셀도 동일 색 적용.
-function priceColorClass(currentClose: number, entryClose: number): string {
-  if (currentClose > entryClose) return "text-red-500";
-  if (currentClose < entryClose) return "text-blue-500";
-  return "text-slate-500 dark:text-zinc-400";
-}
-
-// 퀀트신호 "최고 +X%" 전용 색상 — 표시값(소수 1자리 반올림) 기준으로 부호를 판단한다(2026-09-18
-// 수정). 원본값이 0.03처럼 아주 작은 양수면 priceColorClass(원본,0)은 빨강을 반환하지만 화면에는
-// "+0.0%"로 반올림 표시돼 "0%인데 빨강"으로 보이는 문제가 있었다(삼성전자우·삼성생명 사례).
-// 반올림된 값 자체로 판단해 0.0%는 항상 중립(회색)이 되도록 한다.
-function maxReturnColorClass(value: number | null): string {
-  if (value == null) return "text-slate-400";
-  const rounded = Number(value.toFixed(1));
-  if (rounded > 0) return "text-red-500";
-  if (rounded < 0) return "text-blue-500";
-  return "text-slate-500 dark:text-zinc-400";
 }
 
 // 고점 대비 낙폭 — maxReturnSoFarPct(최고 수익률) 대비 기준값(basisReturnPct)이 얼마나
@@ -313,13 +295,12 @@ function CaptureInfo({
           {showMinMax && (
             <>
               {" "}
-              · 최고 {maxReturnPct >= 0 ? "+" : ""}
-              {maxReturnPct.toFixed(1)}% / 최저 {minReturnPct >= 0 ? "+" : ""}
-              {minReturnPct.toFixed(1)}%
+              · 최고 <SignedValues>{formatPct(maxReturnPct)}</SignedValues> / 최저 <SignedValues>{formatPct(minReturnPct)}</SignedValues>
             </>
           )}
         </span>
         <button
+          aria-expanded={expanded}
           onClick={onToggleExpand}
           className="text-xs text-indigo-500 dark:text-indigo-400 hover:underline ml-auto"
         >
@@ -384,7 +365,6 @@ function CompactCard({
   footer,
   stageBadge,
   adjustmentLabel,
-  trackTone,
   dateLine,
 }: {
   symbol: string;
@@ -399,15 +379,12 @@ function CompactCard({
   footer?: React.ReactNode;
   stageBadge?: string; // primary가 아닌 단계(검색 결과에서만 노출)일 때 상태 라벨(§3)
   adjustmentLabel?: string | null; // 자본변동 보정값이면 보정 내용(카드에 표시)
-  trackTone?: "kanban"; // B트랙(칸반) 소속 표시. A트랙(퀀트신호)은 2026-09-18부터 QuantGroupedCard 전용
   dateLine?: React.ReactNode; // 표준 "포착일(N일 경과)·진입가→현재가" 줄을 대체하는 슬롯(현재 미사용,
   // 향후 필요 시 재사용)
 }) {
-  const priceColor = priceColorClass(currentClose, entryClose);
-
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-3xl p-4 border border-transparent shadow-sm">
-      {/* 상단 1줄: (즐겨찾기) + 종목명 + (A/B 트랙 라벨) — 좁은 컬럼에서도 이름이 수익률과 공간을
+    <div className="rounded-xl bg-slate-50 p-3 dark:bg-zinc-800/60">
+      {/* 좁은 컬럼에서도 이름이 수익률과 공간을
           다투지 않도록 종목명/수익률을 별도 줄로 분리(칸반 좁은 컬럼 폭에서 텍스트 겹침 방지) */}
       <div className="flex items-center gap-1.5 min-w-0">
         {favorite && (
@@ -416,39 +393,34 @@ function CompactCard({
         <Link
           href={`/stocks/${symbol}`}
           title={name}
-          className="font-bold text-slate-900 dark:text-zinc-50 truncate min-w-0 hover:underline hover:text-indigo-600 dark:hover:text-indigo-400"
+          className="font-bold text-slate-900 dark:text-zinc-50 break-all min-w-0 hover:underline hover:text-indigo-600 dark:hover:text-indigo-400"
         >
           {name}
         </Link>
-        {trackTone && (
-          <span className="text-[10px] font-bold px-1 py-0.5 rounded flex-shrink-0 bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-blue-400">
-            일반관찰
-          </span>
-        )}
       </div>
-      {/* 상단 2줄: 종목코드 ↔ 예상수익률 (justify-between으로 항상 여백 확보, 겹침 없음) */}
+      {/* 종목명 아래에 코드를 두어 긴 이름도 가격과 겹치지 않게 한다. */}
       <div className="flex items-center justify-between gap-2 mt-0.5">
         <span className="text-xs font-mono text-slate-400 dark:text-zinc-500 truncate min-w-0">{symbol}</span>
         {returnPct == null ? (
           <span className="text-xs font-semibold text-right text-amber-600 dark:text-amber-400">{CORPORATE_ACTION_NOTICE}</span>
         ) : (
-          <span className={`text-base font-extrabold flex-shrink-0 ${priceColor}`}>
-            {returnPct >= 0 ? "+" : ""}
-            {returnPct.toFixed(1)}%
+          <span className="text-base font-extrabold flex-shrink-0">
+            <span className="mr-1 text-xs font-normal text-slate-500 dark:text-zinc-400">포착가 대비</span>
+            <SignedValues>{formatPct(returnPct)}</SignedValues>
           </span>
         )}
       </div>
 
-      {/* 중단: 포착일·경과일·가격 (현재가는 예상수익률과 동일한 색상 규칙 적용). dateLine이 오면
+      {/* 중단: 포착일·경과일·가격. dateLine이 오면
           표준 줄 대신 그걸 그린다(퀀트 관찰종료 카드 전용 "발굴일→종료일" 형식). */}
       {dateLine ?? (
         <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1.5">
-          {dateLabel} {formatDiscoveryDate(discoveryDate)} ({daysAfter}일 경과) · {entryClose.toLocaleString()}
+          {dateLabel} {formatDiscoveryDate(discoveryDate)} ({daysAfter}거래일 경과)<br />포착가 {entryClose.toLocaleString()}원
           {/* 자본변동 뒤 현재가는 진입가와 기준이 달라 나란히 두지 않는다 */}
           {returnPct != null && (
             <>
-              {" → "}
-              <span className={priceColor}>{currentClose.toLocaleString()}</span>
+              {" → 최근 종가 "}
+              {currentClose.toLocaleString()}원
             </>
           )}
         </p>
@@ -595,7 +567,7 @@ function QuantGroupedCard({ group, endedEvents }: { group: QuantSymbolGroup; end
 // 컬럼 위계(2026-10-20): "3일차(%)"가 주 컬럼(bold)이고 승패 뱃지와 반드시 같은 필드
 // (exitDay3Pct)를 쓴다 — 종전엔 강조 컬럼이 10일차(endReturnPct)인데 승패는 3일차 기준이라
 // "수익률은 플러스인데 패"로 보이는 모순이 있었다. "최고점(%)"은 MFE(0~10일 최고 도달)이며
-// 사후에만 알 수 있는 값이라 회색으로 격하한다.
+// 사후에만 알 수 있는 참고값이므로 3일차만 굵게 표시한다.
 // 컬럼 축소(2026-10-20): 기본 노출은 종목·발견일·3일차·최고점·승패 5개. 10일차/최저/반납은
 // detail=true일 때만 보여준다(헤더의 "상세" 토글 1개로 일괄 전환).
 type QuantEndedSortKey = "discoveryDate" | "exitDay3Pct" | "endReturnPct" | "maxReturnSoFarPct" | "minReturnSoFarPct" | "drawdown";
@@ -672,42 +644,37 @@ function QuantEndedTable({ items }: { items: QuantSignalItem[] }) {
         <span className="text-xs text-slate-400 dark:text-zinc-500">
           {showDetail
             ? `전체 ${rows.length}건 · 상세 컬럼 표시 중`
-            : `최신 ${visibleRows.length}건 표시 중${hiddenRowCount > 0 ? ` (${hiddenRowCount}건 숨김)` : ""} · 발견일 최신순`}
+            : `${visibleRows.length}건 표시 중${hiddenRowCount > 0 ? ` (${hiddenRowCount}건 숨김)` : ""} · ${visibleColumns.find((col) => col.key === sortKey)?.label} ${sortDesc ? "내림차순" : "오름차순"}`}
         </span>
         <button
+          aria-expanded={showDetail}
           onClick={toggleDetail}
           className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline flex-shrink-0"
         >
           {showDetail ? `최신 ${QUANT_ENDED_COLLAPSED_ROWS}건만 보기 ▲` : `전체 ${rows.length}건 + 상세 보기 ▼`}
         </button>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs border-collapse">
+      <p id="ended-sort-help" className="sr-only">열 제목을 누르면 정렬 순서가 바뀝니다.</p>
+      {showDetail && <p className="mb-1 text-xs text-slate-500 dark:text-zinc-400 sm:hidden">오른쪽으로 스크롤하면 10일차 수익률과 나머지 열을 볼 수 있습니다.</p>}
+      <div role="region" aria-label="관찰 종료 기록" tabIndex={0} className="overflow-x-auto">
+        <table aria-label="관찰 종료 기록" className="w-full border-collapse text-xs tabular-nums [&_td]:align-top [&_th]:whitespace-nowrap [&_td.text-right]:whitespace-nowrap">
           <thead>
             <tr className="border-b border-slate-200 dark:border-zinc-800 text-slate-500 dark:text-zinc-400">
-              <th className="text-left px-2 py-1.5 font-semibold">종목</th>
-              {visibleColumns.map((col) =>
-                col.key === "discoveryDate" ? (
-                  <th
-                    key={col.key}
-                    onClick={() => toggleSort(col.key)}
-                    className="text-left px-2 py-1.5 font-semibold cursor-pointer hover:text-indigo-600 dark:hover:text-indigo-400 select-none"
-                  >
+              <th scope="col" className="text-left px-2 py-1.5 font-semibold">종목</th>
+              {visibleColumns.map((col) => (
+                <th
+                  key={col.key}
+                  scope="col"
+                  aria-sort={sortKey === col.key ? (sortDesc ? "descending" : "ascending") : undefined}
+                  className={`px-2 py-1.5 font-semibold ${col.key === "discoveryDate" ? "text-left" : "text-right"}`}
+                >
+                  <button type="button" onClick={() => toggleSort(col.key)} aria-describedby="ended-sort-help" className="min-h-6 w-full py-1 text-inherit hover:underline [text-align:inherit]">
                     {col.label}
-                    {sortKey === col.key && (sortDesc ? " ▼" : " ▲")}
-                  </th>
-                ) : (
-                  <th
-                    key={col.key}
-                    onClick={() => toggleSort(col.key)}
-                    className="text-right px-2 py-1.5 font-semibold cursor-pointer hover:text-indigo-600 dark:hover:text-indigo-400 select-none"
-                  >
-                    {col.label}
-                    {sortKey === col.key && (sortDesc ? " ▼" : " ▲")}
-                  </th>
-                )
-              )}
-              <th
+                    {sortKey === col.key && <span aria-hidden>{sortDesc ? " ▼" : " ▲"}</span>}
+                  </button>
+                </th>
+              ))}
+              <th scope="col"
                 className="text-center px-2 py-1.5 font-semibold"
                 title="승패 기준: 3일차 종가 청산(exitDay3Pct > 0) — 주 컬럼 '3일차(%)'와 같은 필드"
               >
@@ -718,22 +685,22 @@ function QuantEndedTable({ items }: { items: QuantSignalItem[] }) {
           <tbody>
             {visibleRows.map(({ item, endReturnPct, drawdown, win }) => (
               <tr key={`${item.symbol}::${item.discoveryDate}`} className="border-b border-slate-100 dark:border-zinc-800/60">
-                <td className="px-2 py-1.5 text-left">
+                <td className="min-w-28 px-2 py-1.5 text-left">
                   <Link href={`/stocks/${item.symbol}`} className="hover:underline hover:text-indigo-600 dark:hover:text-indigo-400">
                     {item.name}
                   </Link>
                   {item.duplicateOf && (
-                    <span className="ml-1 text-xs text-amber-700 dark:text-amber-400">{duplicateNotice(item.duplicateOf)}</span>
+                    <span className="block max-w-72 text-xs text-amber-700 dark:text-amber-400">{duplicateNotice(item.duplicateOf)}</span>
                   )}
                   {item.corporateAdjustmentLabel && (
-                    <span className="ml-1 text-xs text-amber-600 dark:text-amber-400">
+                    <span className="block max-w-72 text-xs text-amber-600 dark:text-amber-400">
                       {corporateAdjustmentNotice(item.corporateAdjustmentLabel)}
                     </span>
                   )}
                   {item.corporateAction ? (
-                    <span className="ml-1 text-xs text-amber-600 dark:text-amber-400">{CORPORATE_ACTION_NOTICE}</span>
+                    <span className="block max-w-72 text-xs text-amber-600 dark:text-amber-400">{CORPORATE_ACTION_NOTICE}</span>
                   ) : item.haltIncomplete ? (
-                    <span className="ml-1 text-xs text-amber-600 dark:text-amber-400">거래정지로 관측 미완</span>
+                    <span className="block max-w-72 text-xs text-amber-600 dark:text-amber-400">거래정지로 관측 미완</span>
                   ) : (
                     item.haltStartDaysAfter != null && (
                       <span className="ml-1 text-amber-600 dark:text-amber-400" title="거래정지 구간 제외 후 관찰">⏸</span>
@@ -742,20 +709,20 @@ function QuantEndedTable({ items }: { items: QuantSignalItem[] }) {
                 </td>
                 <td className="px-2 py-1.5 text-left text-slate-500 dark:text-zinc-400">{formatDiscoveryDate(item.discoveryDate)}</td>
                 {/* 주 컬럼 — 승패 뱃지와 같은 필드(exitDay3Pct) */}
-                <td className={`px-2 py-1.5 text-right font-bold ${maxReturnColorClass(item.exitDay3Pct)}`}>{formatPct(item.exitDay3Pct)}</td>
-                {/* 최고점(MFE) — 사후에만 알 수 있는 값이라 회색 격하 */}
+                <td className="px-2 py-1.5 text-right font-bold"><SignedValues>{formatPct(item.exitDay3Pct)}</SignedValues></td>
+                {/* 최고점(MFE)은 실현 수익률과 구분하는 참고값 */}
                 <td
                   className="px-2 py-1.5 text-right text-slate-400 dark:text-zinc-500"
                   title="관측 창(0~10일) 중 최고 도달 수익률 — 사후에만 알 수 있어 실현 불가"
                 >
-                  {formatPct(item.maxReturnSoFarPct)}
+                  <SignedValues>{formatPct(item.maxReturnSoFarPct)}</SignedValues>
                 </td>
                 {showDetail && (
                   <>
-                    <td className={`px-2 py-1.5 text-right ${maxReturnColorClass(endReturnPct)}`}>{formatPct(endReturnPct)}</td>
-                    <td className={`px-2 py-1.5 text-right ${maxReturnColorClass(item.minReturnSoFarPct)}`}>{formatPct(item.minReturnSoFarPct)}</td>
+                    <td className="px-2 py-1.5 text-right"><SignedValues>{formatPct(endReturnPct)}</SignedValues></td>
+                    <td className="px-2 py-1.5 text-right"><SignedValues>{formatPct(item.minReturnSoFarPct)}</SignedValues></td>
                     <td className="px-2 py-1.5 text-right text-slate-500 dark:text-zinc-400">
-                      {drawdown != null ? `-${drawdown.toFixed(1)}%p` : "—"}
+                      <SignedValues>{drawdown != null ? `${(-drawdown).toFixed(1)}%p` : "—"}</SignedValues>
                     </td>
                   </>
                 )}
@@ -768,9 +735,9 @@ function QuantEndedTable({ items }: { items: QuantSignalItem[] }) {
                       제외
                     </span>
                   ) : win ? (
-                    <span className="text-rose-500 font-bold">승</span>
+                    <span className="font-bold">승</span>
                   ) : (
-                    <span className="text-blue-500 font-bold">패</span>
+                    <span className="font-bold">패</span>
                   )}
                 </td>
               </tr>
@@ -788,6 +755,7 @@ function CollapsibleSection({ label, children }: { label: string; children: Reac
   return (
     <div>
       <button
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline"
       >
@@ -809,37 +777,38 @@ function QuantBreakdownTable({ title, rows }: { title: string; rows: QuantBreakd
   return (
     <div>
       <h4 className="text-xs font-bold text-slate-700 dark:text-zinc-300 mb-1">{title}</h4>
-      <div className="overflow-x-auto">
-        <table className="w-full text-xs border-collapse">
+      <div role="region" aria-label={title} tabIndex={0} className="overflow-x-auto">
+        <table aria-label={title} className="min-w-[44rem] table-fixed w-full border-collapse text-xs tabular-nums [&_td]:align-top [&_th]:whitespace-nowrap [&_td.text-right]:whitespace-nowrap">
+          <colgroup><col className="w-[28%]" /><col span={7} /></colgroup>
           <thead>
             <tr className="text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-zinc-800 whitespace-nowrap">
-              <th className="text-left px-2 py-1.5 font-semibold">구분</th>
-              <th className="text-right px-2 py-1.5 font-semibold">결과</th>
-              <th className="text-right px-2 py-1.5 font-semibold">승/패</th>
-              <th className="text-right px-2 py-1.5 font-semibold">승률</th>
-              <th className="text-right px-2 py-1.5 font-semibold">손익비</th>
-              <th className="text-right px-2 py-1.5 font-semibold">기대값</th>
-              <th className="text-right px-2 py-1.5 font-semibold">비용 후</th>
-              <th className="text-right px-2 py-1.5 font-semibold">Kelly</th>
+              <th scope="col" className="text-left px-2 py-1.5 font-semibold">구분</th>
+              <th scope="col" className="text-right px-2 py-1.5 font-semibold">결과</th>
+              <th scope="col" className="text-right px-2 py-1.5 font-semibold">승/패</th>
+              <th scope="col" className="text-right px-2 py-1.5 font-semibold">승률</th>
+              <th scope="col" className="text-right px-2 py-1.5 font-semibold">손익비</th>
+              <th scope="col" className="text-right px-2 py-1.5 font-semibold">기대값</th>
+              <th scope="col" className="text-right px-2 py-1.5 font-semibold">비용 후</th>
+              <th scope="col" className="text-right px-2 py-1.5 font-semibold">Kelly</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((r) => (
-              <tr key={r.label} className="border-b border-slate-50 dark:border-zinc-800/60 text-slate-600 dark:text-zinc-300 whitespace-nowrap">
-                <td className="text-left px-2 py-1.5">{r.label}</td>
+              <tr key={r.label} className="border-b border-slate-50 dark:border-zinc-800/60 text-slate-600 dark:text-zinc-300">
+                <td className="text-left px-2 py-1.5"><SignedValues>{r.label}</SignedValues></td>
                 <td className="text-right px-2 py-1.5">{r.values.length}/{r.total}</td>
                 {r.stats ? (
                   <>
                     <td className="text-right px-2 py-1.5">{r.stats.winCount}/{r.stats.lossCount}</td>
                     <td className="text-right px-2 py-1.5">{r.stats.winRatePct?.toFixed(1)}%</td>
                     <td className="text-right px-2 py-1.5">{r.stats.profitFactor.toFixed(2)}</td>
-                    <td className={`text-right px-2 py-1.5 ${priceColorClass(r.stats.expectancy, 0)}`}>{formatSignedPct(r.stats.expectancy)}</td>
-                    <td className="text-right px-2 py-1.5">{r.netExpectancy != null ? formatSignedPct(r.netExpectancy) : "—"}</td>
-                    <td className="text-right px-2 py-1.5">{r.stats.kellyPct != null ? `${r.stats.kellyPct}%` : "—"}</td>
+                    <td className="text-right px-2 py-1.5"><SignedValues>{formatSignedPct(r.stats.expectancy)}</SignedValues></td>
+                    <td className="text-right px-2 py-1.5"><SignedValues>{r.netExpectancy != null ? formatSignedPct(r.netExpectancy) : "—"}</SignedValues></td>
+                    <td className="text-right px-2 py-1.5"><SignedValues>{r.stats.kellyPct != null ? `${r.stats.kellyPct > 0 ? "+" : ""}${r.stats.kellyPct}%` : "—"}</SignedValues></td>
                   </>
                 ) : (
-                  <td colSpan={6} className="text-left px-2 py-1.5 text-slate-500 dark:text-zinc-400">
-                    통계 불가{r.values.length > 0 && ` — ${r.values.map(formatSignedPct).join(", ")}`}
+                  <td colSpan={6} className="break-words text-left px-2 py-1.5 text-slate-500 dark:text-zinc-400">
+                    통계 불가{r.values.length > 0 && <SignedValues>{` — ${r.values.map(formatSignedPct).join(", ")}`}</SignedValues>}
                   </td>
                 )}
               </tr>
@@ -880,15 +849,15 @@ function QuantReferenceToggle({ stats, breakdown }: { stats: QuantSignalStats; b
               ` 같은 종목이 보유 구간 안에 다시 낸 신호 ${breakdown.duplicateCount}건(결과 ${breakdown.duplicateResultCount}건)은 관측 구간이 겹쳐 집계에서 뺍니다.`}
           </p>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs border-collapse">
+            <table className="w-full border-collapse text-xs tabular-nums [&_td]:align-top [&_th]:whitespace-nowrap [&_td.text-right]:whitespace-nowrap">
               <thead>
                 <tr className="text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-zinc-800">
-                  <th className="text-left px-2 py-1.5 font-semibold">다른 청산 가정</th>
-                  <th className="text-right px-2 py-1.5 font-semibold">승률</th>
-                  <th className="text-right px-2 py-1.5 font-semibold">손익비</th>
-                  <th className="text-right px-2 py-1.5 font-semibold">기대값</th>
-                  <th className="text-right px-2 py-1.5 font-semibold">Kelly</th>
-                  <th className="text-right px-2 py-1.5 font-semibold">n</th>
+                  <th scope="col" className="text-left px-2 py-1.5 font-semibold">다른 청산 가정</th>
+                  <th scope="col" className="text-right px-2 py-1.5 font-semibold">승률</th>
+                  <th scope="col" className="text-right px-2 py-1.5 font-semibold">손익비</th>
+                  <th scope="col" className="text-right px-2 py-1.5 font-semibold">기대값</th>
+                  <th scope="col" className="text-right px-2 py-1.5 font-semibold">Kelly</th>
+                  <th scope="col" className="text-right px-2 py-1.5 font-semibold">n</th>
                 </tr>
               </thead>
               <tbody>
@@ -900,16 +869,15 @@ function QuantReferenceToggle({ stats, breakdown }: { stats: QuantSignalStats; b
                       r.muted ? "text-slate-400 dark:text-zinc-500" : "text-slate-600 dark:text-zinc-300"
                     }`}
                   >
-                    <td className="text-left px-2 py-1.5">{r.label}</td>
+                    <td className="text-left px-2 py-1.5"><SignedValues>{r.label}</SignedValues></td>
                     <td className="text-right px-2 py-1.5">
                       {r.s.winRatePct != null ? `${r.s.winRatePct.toFixed(1)}%` : "—"}
                     </td>
                     <td className="text-right px-2 py-1.5">{r.s.profitFactor}</td>
-                    <td className={`text-right px-2 py-1.5 ${r.muted ? "" : priceColorClass(r.s.expectancy, 0)}`}>
-                      {r.s.expectancy >= 0 ? "+" : ""}
-                      {r.s.expectancy}%
+                    <td className="text-right px-2 py-1.5">
+                      <SignedValues>{`${r.s.expectancy >= 0 ? "+" : ""}${r.s.expectancy}%`}</SignedValues>
                     </td>
-                    <td className="text-right px-2 py-1.5">{r.s.kellyPct != null ? `${r.s.kellyPct}%` : "—"}</td>
+                    <td className="text-right px-2 py-1.5"><SignedValues>{r.s.kellyPct != null ? `${r.s.kellyPct > 0 ? "+" : ""}${r.s.kellyPct}%` : "—"}</SignedValues></td>
                     <td className="text-right px-2 py-1.5">{r.s.n}</td>
                   </tr>
                 ))}
@@ -935,15 +903,15 @@ function LegacySampleSection({ sample }: { sample: LegacySample }) {
         임계값(RSI 50~60, 거래량비 200~400)을 7/3~8/31 관측으로 정했습니다. 이 {sample.items.length}건은 그 데이터이거나 판정 기록이 없는 건이라, 조건을 검증하는 표본으로 쓸 수 없습니다.
       </p>
       <p className="text-xs text-slate-600 dark:text-zinc-300">
-        결과 {stats.n}건 · {stats.winCount}승 {stats.lossCount}패 · 승률 {stats.winRatePct?.toFixed(1)}% · 손익비 {stats.profitFactor.toFixed(2)} · 기대값 {formatSignedPct(stats.expectancy)} · 비용 후 {formatSignedPct(sample.netExpectancy)}
+        결과 {stats.n}건 · {stats.winCount}승 {stats.lossCount}패 · 승률 {stats.winRatePct?.toFixed(1)}% · 손익비 {stats.profitFactor.toFixed(2)} · 기대값 <SignedValues>{formatSignedPct(stats.expectancy)}</SignedValues> · 비용 후 <SignedValues>{formatSignedPct(sample.netExpectancy)}</SignedValues>
       </p>
       <div className="overflow-x-auto max-h-64">
-        <table className="w-full text-xs border-collapse">
+        <table className="w-full border-collapse text-xs tabular-nums [&_td]:align-top [&_th]:whitespace-nowrap [&_td.text-right]:whitespace-nowrap">
           <thead>
             <tr className="text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-zinc-800">
-              <th className="text-left px-2 py-1.5 font-semibold">발굴일</th>
-              <th className="text-left px-2 py-1.5 font-semibold">종목</th>
-              <th className="text-right px-2 py-1.5 font-semibold">3일차(%)</th>
+              <th scope="col" className="text-left px-2 py-1.5 font-semibold">발굴일</th>
+              <th scope="col" className="text-left px-2 py-1.5 font-semibold">종목</th>
+              <th scope="col" className="text-right px-2 py-1.5 font-semibold">3일차(%)</th>
             </tr>
           </thead>
           <tbody>
@@ -951,7 +919,7 @@ function LegacySampleSection({ sample }: { sample: LegacySample }) {
               <tr key={`${item.symbol}-${item.discoveryDate}`} className="border-b border-slate-50 dark:border-zinc-800/60 text-slate-600 dark:text-zinc-300">
                 <td className="text-left px-2 py-1.5 whitespace-nowrap">{formatDiscoveryDate(item.discoveryDate)}</td>
                 <td className="text-left px-2 py-1.5">{item.name}</td>
-                <td className="text-right px-2 py-1.5">{item.exitDay3Pct != null ? formatSignedPct(item.exitDay3Pct) : "—"}</td>
+                <td className="text-right px-2 py-1.5"><SignedValues>{item.exitDay3Pct != null ? formatSignedPct(item.exitDay3Pct) : "—"}</SignedValues></td>
               </tr>
             ))}
           </tbody>
@@ -964,14 +932,14 @@ function LegacySampleSection({ sample }: { sample: LegacySample }) {
 function ReadGuide() {
   return (
     <div className="mb-6">
-      <CollapsibleSection label="칸반 판정 기준 보기">
+      <CollapsibleSection label="상태를 나누는 기준">
         <div className="overflow-x-auto">
-          <table className="w-full text-xs border-collapse">
+          <table className="w-full border-collapse text-xs tabular-nums [&_td]:align-top [&_th]:whitespace-nowrap [&_td.text-right]:whitespace-nowrap">
             <thead>
               <tr className="text-slate-400 dark:text-zinc-500 border-b border-slate-100 dark:border-zinc-800">
-                <th className="text-left py-1.5 pr-3 font-semibold whitespace-nowrap">판정</th>
-                <th className="text-left py-1.5 pr-3 font-semibold whitespace-nowrap">조건</th>
-                <th className="text-left py-1.5 font-semibold whitespace-nowrap">의미</th>
+                <th scope="col" className="text-left py-1.5 pr-3 font-semibold whitespace-nowrap">판정</th>
+                <th scope="col" className="text-left py-1.5 pr-3 font-semibold whitespace-nowrap">조건</th>
+                <th scope="col" className="text-left py-1.5 font-semibold whitespace-nowrap">의미</th>
               </tr>
             </thead>
             <tbody>
@@ -981,7 +949,7 @@ function ReadGuide() {
                     {row.verdict}
                   </td>
                   <td className="py-1.5 pr-3 text-slate-600 dark:text-zinc-300 whitespace-nowrap">
-                    {row.condition}
+                    <SignedValues>{row.condition}</SignedValues>
                   </td>
                   <td className="py-1.5 text-slate-500 dark:text-zinc-400">{row.meaning}</td>
                 </tr>
@@ -1094,7 +1062,7 @@ export default function TrackingPage() {
     return (
       <div className="min-h-screen bg-background text-foreground">
         <DashboardHeader />
-        <main className="container mx-auto px-4 lg:px-8 py-8 md:py-12 max-w-5xl animate-pulse">
+        <main className="container mx-auto px-4 lg:px-8 py-8 md:py-12 max-w-7xl animate-pulse">
           <div className="h-6 w-48 bg-slate-200 dark:bg-zinc-800 rounded mb-6" />
           <div className="h-16 bg-slate-100 dark:bg-zinc-800/50 rounded-2xl mb-8" />
           <div className="space-y-4">
@@ -1172,42 +1140,26 @@ export default function TrackingPage() {
     <div className="min-h-screen bg-background text-foreground">
       <DashboardHeader />
 
-      <main className="container mx-auto px-4 lg:px-8 py-8 md:py-12 max-w-5xl">
-        {/* 상단 */}
-        <div className="flex items-center justify-between mb-4">
-          <Link
-            href="/overnight"
-            className="inline-flex items-center gap-1.5 text-sm text-slate-500 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            오버나이트 스크리닝으로
-          </Link>
-        </div>
+      <main className="container mx-auto px-4 lg:px-8 py-8 md:py-12 max-w-7xl">
+        <OvernightHeader tracking />
+        <nav aria-label="추적 화면 바로가기" className="mb-6 flex flex-wrap gap-5 text-sm font-semibold text-indigo-700 dark:text-indigo-300">
+          <a href="#observations" className="hover:underline">포착 후 가격 변화</a>
+          {quantSignalItemsFavFiltered.length > 0 && <a href="#quant-history" className="hover:underline">퀀트 신호 기록</a>}
+        </nav>
 
-        <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-zinc-50 mb-2">
-          포착 종목 추적
-        </h1>
-        <p className="text-sm text-slate-500 dark:text-zinc-400 mb-3">
-          추적 중 {summary.total} · 약세전환 {summary.stopLoss} · 강세지속{" "}
-          {summary.hold} · 판단대기 {summary.watching}
-          {summary.corporateActionExcluded > 0 && (
-            <span className="text-amber-600 dark:text-amber-400"> · 자본변동 제외 {summary.corporateActionExcluded}</span>
-          )}
-        </p>
-
-        {/* 검색(§3) + 즐겨찾기 필터 — 둘 다 우측 정렬로 나란히 배치(좁은 화면에서는 줄바꿈 허용).
+        {/* 검색과 즐겨찾기 필터는 아래 두 관찰 목록에 함께 적용한다.
             검색어가 있으면 4컬럼 칸반의 11~30일(결과 관찰)/30일초과(종료) 종목뿐 아니라 퀀트 신호
             트래커(판단대기+결과확인)에서도 동일하게 매칭된다(§4). 추가 API 호출 없이 이미 로드된
             데이터에서 클라이언트 사이드로 필터링한다. */}
-        <div className="flex items-center justify-end gap-2 mb-6 flex-wrap">
-          <div className="relative w-56 sm:w-64">
+        <div className="mb-6 flex flex-wrap items-center gap-2 rounded-2xl bg-slate-100 p-3 dark:bg-zinc-900">
+          <div className="relative min-w-36 flex-1 sm:max-w-xs">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400 dark:text-zinc-500 pointer-events-none" />
             <input
               type="text"
               aria-label="추적 종목 검색"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="종목명 또는 코드 검색..."
+              placeholder="종목명 또는 코드 검색"
               className="w-full pl-9 pr-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-50 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500 dark:focus:border-indigo-400 dark:focus:ring-indigo-400 transition-colors"
             />
           </div>
@@ -1224,39 +1176,162 @@ export default function TrackingPage() {
             <Star aria-hidden="true" className={`w-3.5 h-3.5 ${favoriteOnly ? "fill-amber-500 text-amber-500" : ""}`} />
             즐겨찾기만
           </button>
+          <span className="basis-full text-xs text-slate-500 dark:text-zinc-400 sm:ml-2 sm:basis-auto">검색하면 포착 후 10거래일이 지난 종목도 볼 수 있습니다.</span>
         </div>
 
-        <ReadGuide />
+        <section id="observations" aria-labelledby="observations-title" className="scroll-mt-24 rounded-3xl border border-transparent bg-white p-4 shadow-sm dark:bg-zinc-900 sm:p-6">
+          <h2 id="observations-title" className="text-xl font-bold tracking-tight">포착 후 가격 변화</h2>
+          <p className="mt-1 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">포착 후 2거래일부터 포착가 대비 등락률로 상태를 구분합니다. 기본 목록은 포착 후 10거래일까지 보여줍니다.</p>
+          <div className="my-3 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-zinc-400">
+            <strong className="text-sm text-slate-800 dark:text-zinc-100">포착 후 10거래일 이내 · {summary.total}종목</strong>
+            <span>판단 대기 {summary.watching} · 혼조 {summary.total - summary.watching - summary.hold - summary.stopLoss} · 강세 지속 {summary.hold} · 약세 전환 {summary.stopLoss}</span>
+            {summary.corporateActionExcluded > 0 && <span>전체 기간 자본변동 제외 {summary.corporateActionExcluded}건</span>}
+          </div>
+          {(isSearching || favoriteOnly) && <p className="mb-2 text-sm font-semibold text-indigo-700 dark:text-indigo-300">현재 조건에 맞는 종목 {items.length}개</p>}
+          <ReadGuide />
+          {items.length === 0 ? (
+            <div className="py-16 bg-white dark:bg-zinc-900 rounded-3xl border border-transparent shadow-sm flex flex-col items-center justify-center text-slate-400 dark:text-zinc-500">
+              <Activity className="w-10 h-10 mb-2 opacity-50" />
+              <span>
+                {isSearching
+                  ? "일치하는 종목 없음"
+                  : favoriteOnly
+                    ? "즐겨찾기한 종목이 없습니다."
+                    : "추적 중인 종목이 없습니다."}
+              </span>
+            </div>
+          ) : (
+            <>
+              <div className="grid items-start gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                {SECTION_ORDER.map((verdict) => {
+                  const sectionItems = sortSectionItems(
+                    verdict,
+                    items.filter((i) => i.verdict === verdict)
+                  );
+                  const meta = SECTION_META[verdict];
+
+                  return (
+                    <section
+                      key={verdict}
+                      className={`${sectionItems.length === 0 ? "hidden sm:block" : ""} min-w-0 rounded-2xl p-3 border ${meta.frame}`}
+                    >
+                      <div className="border-b border-slate-100 pb-2 dark:border-zinc-800">
+                        <h3 className="flex items-center gap-2 text-sm font-bold">
+                          <span aria-hidden className={`size-2 rounded-full ${meta.dot}`} />
+                          {meta.title} <span className="ml-auto tabular-nums">{sectionItems.length}건</span>
+                        </h3>
+                        <p className="mt-1 text-xs text-slate-600 dark:text-zinc-300"><SignedValues>{meta.condition}</SignedValues></p>
+                        <p className="mt-1 text-xs text-slate-500 dark:text-zinc-400">{meta.sortHint}</p>
+                      </div>
+
+                      <div className="mt-3 grid gap-2 sm:max-h-[65vh] sm:overflow-y-auto thin-scrollbar sm:pr-1">
+                        {sectionItems.length === 0 ? (
+                          <div className="py-8 border border-dashed border-slate-200 dark:border-zinc-800 rounded-xl text-center text-xs text-slate-400 dark:text-zinc-500">
+                            해당 없음
+                          </div>
+                        ) : (
+                          sectionItems.map((item) => (
+                            <CompactCard
+                              key={item.symbol}
+                              symbol={item.symbol}
+                              name={item.name}
+                              returnPct={item.returnPct}
+                              dateLabel="이번 관찰 시작"
+                              discoveryDate={item.discoveryDate}
+                              daysAfter={item.daysAfter}
+                              entryClose={item.entryClose}
+                              currentClose={item.currentClose}
+                              favorite={{
+                                isFavorite: item.isFavorite,
+                                pending: pendingFavorites.has(item.symbol),
+                                onToggle: () => toggleFavorite(item),
+                              }}
+                              stageBadge={item.stage !== "primary" ? STAGE_LABEL[item.stage] : undefined}
+                              adjustmentLabel={item.corporateAdjustmentLabel}
+                              footer={
+                                <>
+                                  <CaptureInfo
+                                    captureCount={item.captureCount}
+                                    captureHistory={item.captureHistory}
+                                    maxReturnPct={item.maxReturnPct}
+                                    minReturnPct={item.minReturnPct}
+                                    expanded={expandedSymbols.has(item.symbol)}
+                                    onToggleExpand={() => toggleExpand(item.symbol)}
+                                  />
+                                  {item.priorCycleEntryDates.length > 0 && (
+                                    <p className="text-xs text-slate-400 dark:text-zinc-500 mt-1">
+                                      이전 사이클 시작: {item.priorCycleEntryDates.map(formatDiscoveryDate).join(", ")}
+                                    </p>
+                                  )}
+                                </>
+                              }
+                            />
+                          ))
+                        )}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+
+              {/* 자본변동 건은 판정이 없어 칸반 어디에도 속하지 않는다 — 데스크톱·모바일 공통으로 따로 둔다 */}
+              {corporateActionItems.length > 0 && (
+                <section className="mt-4">
+                  <h3 className="text-sm font-bold text-slate-700 dark:text-zinc-300 mb-2">
+                    자본변동 제외 {corporateActionItems.length}건
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {corporateActionItems.map((item) => (
+                      <CompactCard
+                        key={item.symbol}
+                        symbol={item.symbol}
+                        name={item.name}
+                        returnPct={item.returnPct}
+                        dateLabel="이번 관찰 시작"
+                        discoveryDate={item.discoveryDate}
+                        daysAfter={item.daysAfter}
+                        entryClose={item.entryClose}
+                        currentClose={item.currentClose}
+                        stageBadge={item.stage !== "primary" ? STAGE_LABEL[item.stage] : undefined}
+                        adjustmentLabel={item.corporateAdjustmentLabel}
+                      />
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </section>
 
         {/* 퀀트 신호 트래커 — 칸반(포착 종목 전체 관찰)과 완전히 분리된 별도 트랙. 발굴일 판정 기록
             (quant_signal_judgments)이 true 인 건을 기간 제한 없이 영구히 추적한다. 저장 지표로 다시 거르지 않는다.
             3일 미만은 "판단 대기", 3일 이상은 "결과 확인 중"으로 나눠 보여준다. 항목 없으면 섹션 자체를 그리지 않는다. */}
         {quantSignalItemsFavFiltered.length > 0 && (
-          <section className="mb-8 bg-amber-50/40 dark:bg-amber-950/10 rounded-3xl p-5">
-            <h2 className="text-lg font-bold text-slate-900 dark:text-zinc-50">
-              ⚡ 퀀트 신호 트래커{!isSearching && ` ${quantSignalStats.totalCount}건`}
+          <section id="quant-history" aria-labelledby="quant-title" className="mt-8 scroll-mt-24 rounded-3xl border border-transparent bg-white p-4 shadow-sm dark:bg-zinc-900 sm:p-6">
+            <h2 id="quant-title" className="flex items-center gap-2 text-xl font-bold tracking-tight">
+              <FlaskConical aria-hidden className="size-5 text-amber-600 dark:text-amber-400" /> 퀀트 신호 트래커{!isSearching && ` ${quantSignalStats.totalCount}건`}
             </h2>
             {/* 선정 기준 한 줄 — 서버 A트랙 쿼리 조건(tracking/route.ts)과 같아야 한다. */}
-            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-              RSI 50~60 · 거래량비 200~400% (발굴일 15:40 판정 기록 기준) — 참고용 관찰
+            <p className="text-sm leading-relaxed text-slate-500 dark:text-zinc-400 mt-2">
+              RSI 50~60 · 거래량비 200~400% 조건을 충족한 기록을 모아 3거래일 뒤의 변화를 확인합니다. 발굴일 15:40 판정 기록 기준입니다.
             </p>
             {/* 헤드라인(2026-10-29) — 백테스트 검증 종료 결론(analysis/hypothesis-log.md 최종 정리)을
                 고정 문구로 둔다. 실시간 기대값으로 상태를 바꾸지 않는다. */}
-            <p className="text-sm font-bold text-rose-600 dark:text-rose-400 mt-2">
-              검증 완료 — 알파 없음 (가설 10건, 2020~2026)
+            <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+              2020~2026년 가설 10건을 검증한 결과, 초과수익은 확인되지 않았습니다.
             </p>
             {/* §1 — 검색 중에는 헤더 건수(전체 표본)와 실제 표시 카드 수가 달라 혼동될 수 있어
                 별도로 분리 표시한다. 헤드라인 통계는 검색 여부와 무관하게 항상 전체 표본 기준이므로
                 "(전체 표본 기준)"을 명시해 검색 결과 건수와 섞이지 않게 한다. */}
             {isSearching && (
               <p className="text-sm font-semibold text-indigo-600 dark:text-indigo-400 mt-1">
-                검색 결과: {quantObservingItems.length + quantEndedItems.length}건 표시 중
+                검색 결과 {quantObservingItems.length + quantEndedItems.length}건 표시 중
               </p>
             )}
 
             {/* 헤드라인은 건수만(2026-11-06) — 승률·손익비·기대값·Kelly 는 아래 접기 안에만 둔다. */}
             <p className="text-sm text-slate-700 dark:text-zinc-300 mt-0.5">
-              결과 {quantSignalStats.resultCount}건 · 대기 {quantSignalStats.observingExcludedCount}건
+              전체 표본 · 결과 {quantSignalStats.resultCount}건 · 대기 {quantSignalStats.observingExcludedCount}건
               {quantSignalStats.corporateActionExcludedCount > 0 && (
                 <span className="text-amber-600 dark:text-amber-400">
                   {" · 자본변동 제외 "}
@@ -1265,7 +1340,7 @@ export default function TrackingPage() {
               )}
               {quantSignalStats.haltIncompleteCount > 0 && ` · 거래정지 미완 ${quantSignalStats.haltIncompleteCount}건`}
             </p>
-            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">{quantSensitivityNote}</p>
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5"><SignedValues>{quantSensitivityNote}</SignedValues></p>
 
             <div className="mt-3 mb-4 space-y-2">
               <QuantReferenceToggle stats={quantSignalStats} breakdown={data.quantBreakdown} />
@@ -1331,217 +1406,6 @@ export default function TrackingPage() {
 
           </section>
         )}
-
-        {/* 굵은 구분선 — A트랙(퀀트신호, 위)과 B트랙(칸반, 아래)의 성격 차이를 시각적으로 분리(§2).
-            A는 RSI·거래량 조건의 장기 통계 검증용, B는 오버나이트 발굴 종목의 단기 상태 관찰용으로
-            서로 완전히 다른 체계다 — 동일 종목이 양쪽에 동시에 나타날 수 있는 것도 이 때문이다. */}
-        <hr className="my-8 border-t-4 border-slate-200 dark:border-zinc-800 rounded-full" />
-        <p className="text-xs text-slate-500 dark:text-zinc-400 mb-4">
-          오버나이트 스크리닝 발굴 종목의 단기(최근 10일) 상태 관찰
-        </p>
-
-        <div className="bg-blue-50/30 dark:bg-blue-950/10 rounded-3xl p-5">
-        {items.length === 0 ? (
-          <div className="py-16 bg-white dark:bg-zinc-900 rounded-3xl border border-transparent shadow-sm flex flex-col items-center justify-center text-slate-400 dark:text-zinc-500">
-            <Activity className="w-10 h-10 mb-2 opacity-50" />
-            <span>
-              {isSearching
-                ? "일치하는 종목 없음"
-                : favoriteOnly
-                  ? "즐겨찾기한 종목이 없습니다."
-                  : "추적 중인 종목이 없습니다."}
-            </span>
-          </div>
-        ) : (
-          <>
-            {/* 데스크톱(sm 이상): 4컬럼 칸반. 컬럼은 min-w-[220px] 아래로 줄어들지 않고, 화면이
-                좁아 4개를 다 못 담으면 컬럼이 깨지는 대신 칸반 전체가 가로 스크롤된다(스크롤바는
-                얇게 표시, thin-scrollbar). 컬럼 내부 카드 목록도 세로 스크롤은 유지하되
-                스크롤바도 얇게 표시한다. 드래그 앤 드롭 없음. */}
-            <div className="hidden sm:block overflow-x-auto thin-scrollbar">
-              <div className="flex gap-3 items-start pb-1">
-                {SECTION_ORDER.map((verdict) => {
-                  const sectionItems = sortSectionItems(
-                    verdict,
-                    items.filter((i) => i.verdict === verdict)
-                  );
-                  const meta = SECTION_META[verdict];
-
-                  return (
-                    <div
-                      key={verdict}
-                      className={`flex flex-col flex-1 basis-0 min-w-[220px] rounded-2xl p-3 border ${meta.frame}`}
-                    >
-                      {/* 헤더 높이를 4컬럼 공통 고정값으로 맞춰, 통계 문구 줄바꿈 여부와 무관하게
-                          아래 카드 목록의 시작 지점(헤더 하단선)이 컬럼마다 수평으로 일치하도록 함.
-                          구역 구분을 위해 dot과 동일 색의 테두리를 두르고, 제목은 가운데 정렬 + 확대. */}
-                      <div className="min-h-[76px]">
-                        <h2 className="flex items-center justify-center gap-1.5 text-sm font-bold text-slate-700 dark:text-zinc-300">
-                          <span className={`w-2 h-2 rounded-full flex-shrink-0 ${meta.dot}`} />
-                          <span className="truncate">
-                            {meta.title} {sectionItems.length}건
-                          </span>
-                        </h2>
-                        <p className="text-[10px] text-slate-400 dark:text-zinc-500 mt-0.5 text-center">
-                          ({meta.sortHint})
-                        </p>
-                        {meta.hasReference && (
-                          <p className="text-[10px] text-slate-400 dark:text-zinc-500 mt-1 text-center">
-                            과거 유사구간 참고
-                          </p>
-                        )}
-                      </div>
-
-                      <div className="flex flex-col gap-2 mt-3 max-h-[calc(100vh-320px)] min-h-[120px] overflow-y-auto thin-scrollbar pr-1">
-                        {sectionItems.length === 0 ? (
-                          <div className="py-8 border border-dashed border-slate-200 dark:border-zinc-800 rounded-xl text-center text-xs text-slate-400 dark:text-zinc-500">
-                            해당 없음
-                          </div>
-                        ) : (
-                          sectionItems.map((item) => (
-                            <CompactCard
-                              key={item.symbol}
-                              symbol={item.symbol}
-                              name={item.name}
-                              returnPct={item.returnPct}
-                              dateLabel="현재 사이클 시작"
-                              discoveryDate={item.discoveryDate}
-                              daysAfter={item.daysAfter}
-                              entryClose={item.entryClose}
-                              currentClose={item.currentClose}
-                              favorite={{
-                                isFavorite: item.isFavorite,
-                                pending: pendingFavorites.has(item.symbol),
-                                onToggle: () => toggleFavorite(item),
-                              }}
-                              stageBadge={item.stage !== "primary" ? STAGE_LABEL[item.stage] : undefined}
-                              adjustmentLabel={item.corporateAdjustmentLabel}
-                              trackTone="kanban"
-                              footer={
-                                <>
-                                  <CaptureInfo
-                                    captureCount={item.captureCount}
-                                    captureHistory={item.captureHistory}
-                                    maxReturnPct={item.maxReturnPct}
-                                    minReturnPct={item.minReturnPct}
-                                    expanded={expandedSymbols.has(item.symbol)}
-                                    onToggleExpand={() => toggleExpand(item.symbol)}
-                                  />
-                                  {item.priorCycleEntryDates.length > 0 && (
-                                    <p className="text-xs text-slate-400 dark:text-zinc-500 mt-1">
-                                      이전 사이클 시작: {item.priorCycleEntryDates.map(formatDiscoveryDate).join(", ")}
-                                    </p>
-                                  )}
-                                </>
-                              }
-                            />
-                          ))
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 모바일(sm 미만): 기존 세로 섹션 방식 유지 (퀀트 신호는 위 독립 섹션에서 이미 표시) */}
-            <div className="sm:hidden">
-              {SECTION_ORDER.map((verdict) => {
-                const sectionItems = sortSectionItems(
-                  verdict,
-                  items.filter((i) => i.verdict === verdict)
-                );
-                if (sectionItems.length === 0) return null;
-
-                const meta = SECTION_META[verdict];
-
-                return (
-                  <section key={verdict} className="mb-10">
-                    <h2 className="flex items-center gap-2 text-sm font-bold text-slate-700 dark:text-zinc-300 mb-1">
-                      <span className={`w-2 h-2 rounded-full flex-shrink-0 ${meta.dot}`} />
-                      {meta.title} {sectionItems.length}건
-                      <span className="text-xs font-normal text-slate-400 dark:text-zinc-500">({meta.sortHint})</span>
-                    </h2>
-                    {meta.hasReference ? (
-                      <p className="text-xs text-slate-400 dark:text-zinc-500 mb-3">과거 유사구간 참고</p>
-                    ) : (
-                      <div className="mb-3" />
-                    )}
-
-                    <div className="grid grid-cols-1 gap-3">
-                      {sectionItems.map((item) => (
-                        <CompactCard
-                          key={item.symbol}
-                          symbol={item.symbol}
-                          name={item.name}
-                          returnPct={item.returnPct}
-                          dateLabel="현재 사이클 시작"
-                          discoveryDate={item.discoveryDate}
-                          daysAfter={item.daysAfter}
-                          entryClose={item.entryClose}
-                          currentClose={item.currentClose}
-                          favorite={{
-                            isFavorite: item.isFavorite,
-                            pending: pendingFavorites.has(item.symbol),
-                            onToggle: () => toggleFavorite(item),
-                          }}
-                          stageBadge={item.stage !== "primary" ? STAGE_LABEL[item.stage] : undefined}
-                          adjustmentLabel={item.corporateAdjustmentLabel}
-                          trackTone="kanban"
-                          footer={
-                            <>
-                              <CaptureInfo
-                                captureCount={item.captureCount}
-                                captureHistory={item.captureHistory}
-                                maxReturnPct={item.maxReturnPct}
-                                minReturnPct={item.minReturnPct}
-                                expanded={expandedSymbols.has(item.symbol)}
-                                onToggleExpand={() => toggleExpand(item.symbol)}
-                              />
-                              {item.priorCycleEntryDates.length > 0 && (
-                                <p className="text-xs text-slate-400 dark:text-zinc-500 mt-1">
-                                  이전 사이클 시작: {item.priorCycleEntryDates.map(formatDiscoveryDate).join(", ")}
-                                </p>
-                              )}
-                            </>
-                          }
-                        />
-                      ))}
-                    </div>
-                  </section>
-                );
-              })}
-            </div>
-
-            {/* 자본변동 건은 판정이 없어 칸반 어디에도 속하지 않는다 — 데스크톱·모바일 공통으로 따로 둔다 */}
-            {corporateActionItems.length > 0 && (
-              <section className="mt-4">
-                <h2 className="text-sm font-bold text-slate-700 dark:text-zinc-300 mb-2">
-                  자본변동 제외 {corporateActionItems.length}건
-                </h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {corporateActionItems.map((item) => (
-                    <CompactCard
-                      key={item.symbol}
-                      symbol={item.symbol}
-                      name={item.name}
-                      returnPct={item.returnPct}
-                      dateLabel="현재 사이클 시작"
-                      discoveryDate={item.discoveryDate}
-                      daysAfter={item.daysAfter}
-                      entryClose={item.entryClose}
-                      currentClose={item.currentClose}
-                      stageBadge={item.stage !== "primary" ? STAGE_LABEL[item.stage] : undefined}
-                      adjustmentLabel={item.corporateAdjustmentLabel}
-                      trackTone="kanban"
-                    />
-                  ))}
-                </div>
-              </section>
-            )}
-          </>
-        )}
-        </div>
       </main>
     </div>
   );

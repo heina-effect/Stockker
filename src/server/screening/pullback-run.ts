@@ -325,14 +325,46 @@ export interface PullbackWatchItem {
   captureDays: number | null; // 마지막 포착 후 경과 거래일
   tags: WatchTag[];
   group: WatchGroup; // 표 묶음(49): ready = 꼬리표 없음·손절 폭 큼 아님
+  // 직전 저장일의 묶음(50). null = 전날 목록에 없던 종목, undefined = 직전 저장일 없음
+  prevGroup?: WatchGroup | null;
   recent: { date: string; state: string; depth: number | null; close: number }[]; // 최근 저장일 이력(최대 5, 오래된 → 최근)
   latestEvent: { type: string; date: string } | null;
 }
 
 const HISTORY_SAVED_DAYS = 5;
 
-/** 화면용: 가장 최근 스냅샷 날짜의 pullback·deep 종목. 표가 없으면(020 미적용) 빈 목록과 이유를 준다. 읽기만 한다. */
-export async function getPullbackWatchList(): Promise<{ date: string | null; items: PullbackWatchItem[]; unavailable?: string }> {
+export interface PullbackWatchChange {
+  prevDate: string;
+  prevReady: number;
+  prevCaution: number;
+  newCount: number; // 전날 목록에 없던 종목
+  // 전날 목록에 있다가 빠진 종목. reason = 오늘 그 종목의 상태(rally·broken·expired), 오늘 행이 없으면 out_of_window(30거래일 포착 창 밖)
+  dropped: { symbol: string; name: string | null; prevGroup: WatchGroup; reason: string }[];
+}
+
+type WatchRow = {
+  symbol: string;
+  name: string | null;
+  last_capture_date: string | null;
+  rally_id: string;
+  state: WatchState;
+  depth: number | null;
+  atr_multiple: number;
+  fib_prices: Record<string, number> | null;
+  pullback_high: number | null;
+  pullback_low: number | null;
+  close: number;
+};
+const WATCH_COLUMNS = "symbol,name,last_capture_date,rally_id,state,depth,atr_multiple,fib_prices,pullback_high,pullback_low,close";
+const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
+
+/** 화면용: 가장 최근 스냅샷 날짜의 pullback·deep 종목과 직전 저장일 대비 변화. 표가 없으면(020 미적용) 빈 목록과 이유를 준다. 읽기만 한다. */
+export async function getPullbackWatchList(): Promise<{
+  date: string | null;
+  items: PullbackWatchItem[];
+  change?: PullbackWatchChange | null;
+  unavailable?: string;
+}> {
   const supabase = getSupabaseAdmin();
   if (!supabase) return { date: null, items: [], unavailable: "supabase_not_configured" };
   const { data: latest, error: latestErr } = await supabase
@@ -345,24 +377,40 @@ export async function getPullbackWatchList(): Promise<{ date: string | null; ite
   if (!date) return { date: null, items: [] };
   const { data: rows, error } = await supabase
     .from("pullback_watch")
-    .select("symbol,name,last_capture_date,rally_id,state,depth,atr_multiple,fib_prices,pullback_high,pullback_low,close")
+    .select(WATCH_COLUMNS)
     .eq("date", date)
     .in("state", ["pullback", "deep"])
     .order("depth", { ascending: true });
   if (error) return { date, items: [], unavailable: error.message };
-  const list = (rows || []) as any[];
+  const list = (rows || []) as unknown as WatchRow[];
+
+  // 전날 대비 변화(50): 직전 저장일의 목록과 묶음을 오늘과 같은 규칙으로 다시 계산한다
+  const { data: prevD } = await supabase
+    .from("pullback_watch")
+    .select("date")
+    .lt("date", date)
+    .order("date", { ascending: false })
+    .limit(1);
+  const prevDate = (prevD as { date: string }[] | null)?.[0]?.date ?? null;
+  let prevList: WatchRow[] = [];
+  if (prevDate) {
+    const { data: pr } = await supabase.from("pullback_watch").select(WATCH_COLUMNS).eq("date", prevDate).in("state", ["pullback", "deep"]);
+    prevList = (pr || []) as unknown as WatchRow[];
+  }
+
   const symbols = list.map((r) => r.symbol);
+  const allSymbols = [...new Set([...symbols, ...prevList.map((r) => r.symbol)])];
   const latestEvent = new Map<string, { type: string; date: string }>();
   const rallyOf = new Map<string, { atr20: number; startDate: string; peakDate: string; startLow: number; peak: number }>();
   const captureOf = new Map<string, { price: number | null; classification: string }>(); // symbol|date
   const history = new Map<string, Map<string, { state: string; depth: number | null; close: number }>>();
-  let savedDates: string[] = [];
+  let savedDates: string[] = []; // 오래된 → 최근, date 이하
   let calendar: string[] = [];
-  if (list.length) {
+  if (allSymbols.length) {
     const { data: ra } = await supabase
       .from("pullback_rallies")
       .select("symbol,rally_id,atr20,start_date,peak_date,start_low,peak")
-      .in("symbol", symbols);
+      .in("symbol", allSymbols);
     for (const x of (ra || []) as any[]) {
       rallyOf.set(`${x.symbol}|${x.rally_id}`, {
         atr20: Number(x.atr20),
@@ -372,93 +420,122 @@ export async function getPullbackWatchList(): Promise<{ date: string | null; ite
         peak: Number(x.peak),
       });
     }
-    const { data: ev } = await supabase
-      .from("pullback_events")
-      .select("symbol,rally_id,type,date")
-      .in("symbol", symbols)
-      .order("date", { ascending: false });
-    for (const e of (ev || []) as { symbol: string; rally_id: string; type: string; date: string }[]) {
-      const row = list.find((r) => r.symbol === e.symbol);
-      if (!row || row.rally_id !== e.rally_id) continue;
-      if (!latestEvent.has(e.symbol)) latestEvent.set(e.symbol, { type: e.type, date: e.date });
-    }
-    const captureDates = [...new Set(list.map((r) => r.last_capture_date).filter(Boolean))] as string[];
-    if (captureDates.length) {
-      const { data: caps } = await supabase
-        .from("overnight_screening_items")
-        .select("symbol,date,entry_close,classification")
+    if (symbols.length) {
+      const { data: ev } = await supabase
+        .from("pullback_events")
+        .select("symbol,rally_id,type,date")
         .in("symbol", symbols)
-        .in("date", captureDates);
-      for (const c of (caps || []) as any[]) {
-        const price = Number(c.entry_close);
-        captureOf.set(`${c.symbol}|${c.date}`, { price: price > 0 ? price : null, classification: c.classification });
+        .order("date", { ascending: false });
+      for (const e of (ev || []) as { symbol: string; rally_id: string; type: string; date: string }[]) {
+        const row = list.find((r) => r.symbol === e.symbol);
+        if (!row || row.rally_id !== e.rally_id) continue;
+        if (!latestEvent.has(e.symbol)) latestEvent.set(e.symbol, { type: e.type, date: e.date });
+      }
+      const captureDates = [...new Set(list.map((r) => r.last_capture_date).filter(Boolean))] as string[];
+      if (captureDates.length) {
+        const { data: caps } = await supabase
+          .from("overnight_screening_items")
+          .select("symbol,date,entry_close,classification")
+          .in("symbol", symbols)
+          .in("date", captureDates);
+        for (const c of (caps || []) as any[]) {
+          const price = Number(c.entry_close);
+          captureOf.set(`${c.symbol}|${c.date}`, { price: price > 0 ? price : null, classification: c.classification });
+        }
       }
     }
     const peaks = [...rallyOf.values()].map((r) => r.peakDate);
-    const from = [...peaks, ...captureDates, date].sort()[0];
-    calendar = await getTradingDaysBetween(from, date);
-    // 이력 창: 저장일 5개를 덮도록 거래일 10개 전부터 읽는다(저장을 건너뛴 날 여유)
+    const captures = [...list, ...prevList].map((r) => r.last_capture_date).filter(Boolean) as string[];
+    calendar = await getTradingDaysBetween([...peaks, ...captures, date].sort()[0], date);
+    // 이력 창: 전날 기준 하락 지속(저장일 4개)과 최근 5저장일을 덮도록 거래일 10개 전부터 읽는다(저장을 건너뛴 날 여유)
     const histFrom = calendar.length ? calendar[Math.max(0, calendar.length - HISTORY_SAVED_DAYS * 2)] : date;
     const { data: hist } = await supabase
       .from("pullback_watch")
       .select("date,symbol,state,depth,close")
-      .in("symbol", symbols)
+      .in("symbol", allSymbols)
       .gte("date", histFrom)
       .lte("date", date);
     for (const h of (hist || []) as any[]) {
       if (!history.has(h.symbol)) history.set(h.symbol, new Map());
-      history.get(h.symbol)!.set(h.date, { state: h.state, depth: h.depth === null ? null : Number(h.depth), close: Number(h.close) });
+      history.get(h.symbol)!.set(h.date, { state: h.state, depth: num(h.depth), close: Number(h.close) });
     }
-    savedDates = [...new Set(((hist || []) as any[]).map((h) => h.date as string))].sort().slice(-HISTORY_SAVED_DAYS);
+    savedDates = [...new Set(((hist || []) as any[]).map((h) => h.date as string))].sort();
   }
-  const daysSince = (d: string | null | undefined) => {
+
+  const daysSince = (d: string | null | undefined, ref: string) => {
     if (!d) return null;
     const a = calendar.indexOf(d);
-    const b = calendar.indexOf(date);
+    const b = calendar.indexOf(ref);
     return a < 0 || b < 0 ? null : b - a;
   };
-  return {
-    date,
-    items: list.map((r) => {
-      const pullbackHigh = r.pullback_high === null ? null : Number(r.pullback_high);
-      const pullbackLow = r.pullback_low === null ? null : Number(r.pullback_low);
-      const close = Number(r.close);
-      const rally = rallyOf.get(`${r.symbol}|${r.rally_id}`) ?? null;
-      const atr20 = rally?.atr20 ?? null;
-      const triggers = atr20 === null ? null : triggerPrices({ pullbackLow, pullbackHigh, close }, atr20);
-      const own = history.get(r.symbol);
-      const recent = savedDates.filter((d) => own?.has(d)).map((d) => ({ date: d, ...own!.get(d)! }));
-      // 하락 지속은 저장일이 이어진 구간만 센다 — 최신에서 거꾸로 가다 빠진 저장일에서 끊는다
-      const closes: number[] = [];
-      for (let i = savedDates.length - 1; i >= 0 && own?.has(savedDates[i]); i--) closes.unshift(own.get(savedDates[i])!.close);
-      const peakDays = daysSince(rally?.peakDate);
-      const captureDays = daysSince(r.last_capture_date);
-      const cap = r.last_capture_date ? captureOf.get(`${r.symbol}|${r.last_capture_date}`) : undefined;
-      const stopLoss = stopLossNote(pullbackLow, triggers);
-      const tags = watchTags({ peakDays, captureDays, closes });
-      return {
-        symbol: r.symbol,
-        name: r.name ?? null,
-        lastCaptureDate: r.last_capture_date ?? null,
-        lastCapture: cap ? { date: r.last_capture_date, ...cap } : null,
-        rally: rally ? { startDate: rally.startDate, peakDate: rally.peakDate, startLow: rally.startLow, peak: rally.peak } : null,
-        state: r.state,
-        depth: r.depth === null ? null : Number(r.depth),
-        atrMultiple: Number(r.atr_multiple),
-        fibPrices: r.fib_prices ?? {},
-        pullbackHigh,
-        pullbackLow,
-        close,
-        atr20,
-        triggers,
-        stopLoss,
-        peakDays,
-        captureDays,
-        tags,
-        group: watchGroup(tags, stopLoss),
-        recent,
-        latestEvent: latestEvent.get(r.symbol) ?? null,
-      };
-    }),
+  /** 행 하나를 그 저장일(ref) 기준으로 평가한다 — 오늘 행과 전날 행에 같은 규칙을 쓴다. */
+  const evaluate = (r: WatchRow, ref: string) => {
+    const pullbackHigh = num(r.pullback_high);
+    const pullbackLow = num(r.pullback_low);
+    const close = Number(r.close);
+    const rally = rallyOf.get(`${r.symbol}|${r.rally_id}`) ?? null;
+    const atr20 = rally?.atr20 ?? null;
+    const triggers = atr20 === null ? null : triggerPrices({ pullbackLow, pullbackHigh, close }, atr20);
+    const own = history.get(r.symbol);
+    const upTo = savedDates.filter((d) => d <= ref);
+    // 하락 지속은 저장일이 이어진 구간만 센다 — 기준일에서 거꾸로 가다 빠진 저장일에서 끊는다
+    const closes: number[] = [];
+    for (let i = upTo.length - 1; i >= 0 && own?.has(upTo[i]); i--) closes.unshift(own.get(upTo[i])!.close);
+    const peakDays = daysSince(rally?.peakDate, ref);
+    const captureDays = daysSince(r.last_capture_date, ref);
+    const stopLoss = stopLossNote(pullbackLow, triggers);
+    const tags = watchTags({ peakDays, captureDays, closes });
+    return { pullbackHigh, pullbackLow, close, rally, atr20, triggers, peakDays, captureDays, stopLoss, tags, group: watchGroup(tags, stopLoss) };
   };
+
+  const prevGroupOf = new Map(prevDate ? prevList.map((r) => [r.symbol, evaluate(r, prevDate).group] as const) : []);
+  const recentDates = savedDates.slice(-HISTORY_SAVED_DAYS);
+  const items: PullbackWatchItem[] = list.map((r) => {
+    const e = evaluate(r, date);
+    const own = history.get(r.symbol);
+    const cap = r.last_capture_date ? captureOf.get(`${r.symbol}|${r.last_capture_date}`) : undefined;
+    return {
+      symbol: r.symbol,
+      name: r.name ?? null,
+      lastCaptureDate: r.last_capture_date ?? null,
+      lastCapture: cap && r.last_capture_date ? { date: r.last_capture_date, ...cap } : null,
+      rally: e.rally ? { startDate: e.rally.startDate, peakDate: e.rally.peakDate, startLow: e.rally.startLow, peak: e.rally.peak } : null,
+      state: r.state,
+      depth: num(r.depth),
+      atrMultiple: Number(r.atr_multiple),
+      fibPrices: r.fib_prices ?? {},
+      pullbackHigh: e.pullbackHigh,
+      pullbackLow: e.pullbackLow,
+      close: e.close,
+      atr20: e.atr20,
+      triggers: e.triggers,
+      stopLoss: e.stopLoss,
+      peakDays: e.peakDays,
+      captureDays: e.captureDays,
+      tags: e.tags,
+      group: e.group,
+      prevGroup: prevDate ? (prevGroupOf.get(r.symbol) ?? null) : undefined,
+      recent: recentDates.filter((d) => own?.has(d)).map((d) => ({ date: d, ...own!.get(d)! })),
+      latestEvent: latestEvent.get(r.symbol) ?? null,
+    };
+  });
+
+  const today = new Set(symbols);
+  const change: PullbackWatchChange | null = prevDate
+    ? {
+        prevDate,
+        prevReady: [...prevGroupOf.values()].filter((g) => g === "ready").length,
+        prevCaution: [...prevGroupOf.values()].filter((g) => g === "caution").length,
+        newCount: items.filter((it) => it.prevGroup === null).length,
+        dropped: prevList
+          .filter((r) => !today.has(r.symbol))
+          .map((r) => ({
+            symbol: r.symbol,
+            name: r.name ?? null,
+            prevGroup: prevGroupOf.get(r.symbol)!,
+            reason: history.get(r.symbol)?.get(date)?.state ?? "out_of_window",
+          })),
+      }
+    : null;
+  return { date, items, change };
 }

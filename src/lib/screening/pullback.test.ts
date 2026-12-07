@@ -386,3 +386,11 @@ describe("splitWatchGroups (49)", () => {
     expect(watchGroup(["falling"], null)).toBe("caution");
   });
 });
+
+describe("splitWatchGroups 전날 대비 (50)", () => {
+  it("주의 묶음에서는 전날 대기였던 종목이 꼬리표 순서보다 먼저", () => {
+    const x = (name: string, tags: any[], prevGroup: any) => ({ name, tags, stopLoss: { wide: false }, triggers: { rebreakPct: 1 }, prevGroup });
+    const { caution } = splitWatchGroups([x("fall", ["falling"], "caution"), x("moved", ["stale_capture"], "ready"), x("new", ["falling"], null)]);
+    expect(caution.map((i) => i.name)).toEqual(["moved", "fall", "new"]);
+  });
+});

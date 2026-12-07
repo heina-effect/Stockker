@@ -406,7 +406,12 @@ export function watchGroup(tags: WatchTag[], stopLoss: { wide: boolean } | null)
   return tags.length === 0 && !stopLoss?.wide ? "ready" : "caution";
 }
 
-type Sortable = { tags: WatchTag[]; stopLoss: { wide: boolean } | null; triggers: { rebreakPct: number } | null };
+type Sortable = {
+  tags: WatchTag[];
+  stopLoss: { wide: boolean } | null;
+  triggers: { rebreakPct: number } | null;
+  prevGroup?: WatchGroup | null;
+};
 
 function cautionRank(it: Sortable): number {
   const flags: string[] = [...it.tags, ...(it.stopLoss?.wide ? ["wide_stop"] : [])];
@@ -414,12 +419,16 @@ function cautionRank(it: Sortable): number {
 }
 
 const rebreakPct = (it: Sortable) => it.triggers?.rebreakPct ?? Infinity;
+const movedFirst = (it: Sortable) => (it.prevGroup === "ready" ? 0 : 1);
 
-/** ready 는 재돌파가까지 % 가 작은 순, caution 은 꼬리표 우선순위(하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼) 다음 같은 기준. */
+/**
+ * ready 는 재돌파가까지 % 가 작은 순. caution 은 전날 대기였다가 넘어온 종목을 먼저(50, 접힌 묶음을 열면 바로 보이게),
+ * 그다음 꼬리표 우선순위(하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼), 같으면 재돌파가까지 % 작은 순.
+ */
 export function splitWatchGroups<T extends Sortable>(items: T[]): { ready: T[]; caution: T[] } {
   const ready = items.filter((it) => watchGroup(it.tags, it.stopLoss) === "ready").sort((a, b) => rebreakPct(a) - rebreakPct(b));
   const caution = items
     .filter((it) => watchGroup(it.tags, it.stopLoss) === "caution")
-    .sort((a, b) => cautionRank(a) - cautionRank(b) || rebreakPct(a) - rebreakPct(b));
+    .sort((a, b) => movedFirst(a) - movedFirst(b) || cautionRank(a) - cautionRank(b) || rebreakPct(a) - rebreakPct(b));
   return { ready, caution };
 }

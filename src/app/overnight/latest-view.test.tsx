@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // 화면 진입은 저장분(/latest)만 읽고, 실시간 조회는 버튼으로만 나간다(2026-11-05).
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+const navigation = vi.hoisted(() => ({ query: "" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(navigation.query) }));
 vi.mock("@/components/home/dashboard-header", () => ({ DashboardHeader: () => null }));
 
 import OvernightScreeningPage from "./page";
@@ -54,6 +55,7 @@ const isExecutionPath = (url: string) => url.split("?")[0] === "/api/screening/o
 
 describe("저장분 열람", () => {
   afterEach(() => {
+    navigation.query = "";
     cleanup();
     vi.restoreAllMocks();
   });
@@ -117,7 +119,7 @@ describe("저장분 열람", () => {
     mockApi({ [LATEST]: json(200, saved()), [MARKET]: json(200, market) });
     render(<OvernightScreeningPage />);
     expect(await screen.findByText("11월 5일 15:41 선별 결과")).toBeTruthy();
-    expect(await screen.findByText("18:10 조회 · 아래 선별 결과는 15:41 저장분이라 시점이 다릅니다")).toBeTruthy();
+    expect(await screen.findByText("18:10 조회 · 선별 결과는 15:41 저장분이라 시점이 다릅니다")).toBeTruthy();
   });
 
   it("오늘 결과가 아니면 맨 위에 알린다", async () => {
@@ -149,6 +151,22 @@ describe("저장분 열람", () => {
       },
     });
 
+    it("정석이 비면 후보가 있는 분류로 열고 직접 고른 빈 탭도 유지한다", async () => {
+      const onlyAggressive = saved({ results: { ...filled.results, normal: [] } });
+      mockApi({ [LATEST]: json(200, onlyAggressive), [MARKET]: json(200, market) });
+      render(<OvernightScreeningPage />);
+      expect(await screen.findByText("공격형종목")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /정석 오버나이트/ }));
+      expect(screen.getByText("선정된 종목이 없습니다.")).toBeTruthy();
+    });
+
+    it("홈에서 지정한 분류는 비어 있어도 그대로 열린다", async () => {
+      navigation.query = "tab=exclude";
+      mockApi({ [LATEST]: json(200, filled), [MARKET]: json(200, market) });
+      render(<OvernightScreeningPage />);
+      expect((await screen.findByRole("button", { name: /제외 종목/ })).getAttribute("aria-pressed")).toBe("true");
+    });
+
     it("정석 탭에 지표·사유·상세 링크를 그린다", async () => {
       mockApi({ [LATEST]: json(200, filled), [MARKET]: json(200, market) });
       render(<OvernightScreeningPage />);
@@ -156,7 +174,7 @@ describe("저장분 열람", () => {
       expect(screen.getByText("정석 통과")).toBeTruthy();
       expect(screen.getByText("9.4%")).toBeTruthy();
       expect(screen.getByText("4/4 개")).toBeTruthy();
-      expect(screen.getByText("통과 및 검증 근거")).toBeTruthy();
+      expect(screen.getByText("선별 근거")).toBeTruthy();
       expect(screen.getByText("윗꼬리 9.4% (참고값, 판정 미사용)")).toBeTruthy();
       // 상세는 종목명 링크로 간다. 같은 곳으로 가던 "상세분석 ➔" 링크는 지웠다(2026-11-13)
       expect(screen.getByRole("link", { name: "정석종목" }).getAttribute("href")).toBe("/stocks/000001");
@@ -206,7 +224,7 @@ describe("저장분 열람", () => {
     });
   });
 
-  // 지수 등락 색(2026-11-13) — 상승 red-500 / 하락 blue-500 / 보합 slate-500, 전일 대비는 text-xs
+  // 지수 등락 색(2026-11-13) — 부호 있는 변화량만 양수 파랑 / 음수 빨강 / 보합 중립, 전일 대비는 text-xs
   describe("지수 전일 대비", () => {
     const withChange = (kosdaq: [number, number] | null, kospi: [number, number] | null) => ({
       ...market,
@@ -214,18 +232,20 @@ describe("저장분 열람", () => {
       kospiState: { value: 2500.5, maState: null, change: kospi?.[0] ?? null, changeRate: kospi?.[1] ?? null },
     });
 
-    it("상승은 빨강, 하락은 파랑으로 지수와 전일 대비를 그린다", async () => {
+    it("절대 지수는 중립이고 전일 대비 숫자만 양수 파랑, 음수 빨강이다", async () => {
       mockApi({ [LATEST]: json(200, saved()), [MARKET]: json(200, withChange([8.25, 1.1916], [-30.5, -1.2050])) });
       render(<OvernightScreeningPage />);
       const up = await screen.findByTestId("index-change-코스닥");
       expect(up.textContent).toBe("+8.25 (+1.19%)");
-      expect(up.className).toContain("text-red-500");
+      expect(within(up).getByText("+8.25").className).toContain("text-red-700");
+      expect(within(up).getByText("+1.19%").className).toContain("text-red-700");
       expect(up.className).toContain("text-xs");
-      expect(screen.getByTestId("index-value-코스닥").className).toContain("text-red-500");
+      expect(screen.getByTestId("index-value-코스닥").className).not.toMatch(/text-(?:red|blue)-/);
       const down = screen.getByTestId("index-change-코스피");
       expect(down.textContent).toBe("−30.50 (−1.21%)");
-      expect(down.className).toContain("text-blue-500");
-      expect(screen.getByTestId("index-value-코스피").className).toContain("text-blue-500");
+      expect(within(down).getByText("−30.50").className).toContain("text-blue-700");
+      expect(within(down).getByText("−1.21%").className).toContain("text-blue-700");
+      expect(screen.getByTestId("index-value-코스피").className).not.toMatch(/text-(?:red|blue)-/);
     });
 
     it("보합은 회색 0.00 (0.00%)", async () => {
@@ -234,7 +254,7 @@ describe("저장분 열람", () => {
       const flat = await screen.findByTestId("index-change-코스닥");
       expect(flat.textContent).toBe("0.00 (0.00%)");
       expect(flat.className).toContain("text-slate-500");
-      expect(screen.getByTestId("index-value-코스닥").className).toContain("text-slate-500");
+      expect(screen.getByTestId("index-value-코스닥").className).not.toMatch(/text-(?:red|blue)-/);
       expect(screen.getByTestId("index-change-코스피").textContent).toBe("0.00 (0.00%)");
     });
 
