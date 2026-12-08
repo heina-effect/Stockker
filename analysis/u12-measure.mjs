@@ -10,17 +10,21 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COST = 0.257;
 export const SECURITY_STOCKS = ["263860", "053800", "356680", "158430", "203650", "456010"];
 
+class MeasureError extends Error {
+  constructor(code, message = code) { super(message); this.code = code; }
+}
+
 export async function verifyPrereg(file = path.join(ROOT, ".work/prereg/u1-u2.md"), addendumFile = path.join(path.dirname(file), "u1-u2-addendum-1.md")) {
   const hash = createHash("sha256").update(await readFile(file)).digest("hex");
-  if (hash !== PREREG_HASH) throw new Error("사전 등록 해시 불일치");
+  if (hash !== PREREG_HASH) throw new MeasureError("prereg_hash_mismatch", "사전 등록 해시 불일치");
   const addendumHash = createHash("sha256").update(await readFile(addendumFile)).digest("hex");
-  if (addendumHash !== ADDENDUM_HASH) throw new Error("추가 정의 해시 불일치");
+  if (addendumHash !== ADDENDUM_HASH) throw new MeasureError("addendum_hash_mismatch", "추가 정의 해시 불일치");
 }
 
 export async function refuseExistingResult(dir) {
   let files;
   try { files = await readdir(dir); } catch (e) { if (e.code === "ENOENT") return; throw e; }
-  if (files.some((f) => /^result-\d{8}\.json$/.test(f))) throw new Error("기존 결과 파일이 있어 중단");
+  if (files.some((f) => /^result-\d{8}\.json$/.test(f))) throw new MeasureError("result_exists", "기존 결과 파일이 있어 중단");
 }
 
 const positive = (x) => x !== null && x !== undefined && x !== "" && Number.isFinite(Number(x)) && Number(x) > 0;
@@ -246,11 +250,11 @@ export function checkGroups(items, calendar, prices) {
 
 export function parseRaw(raw, kind, key) {
   const schema = kind === "investor" ? "u12-investor/1" : "u12-index/1";
-  if (!raw || raw.schema !== schema || raw.status !== "complete" || raw.prereg?.sha256 !== PREREG_HASH || !Array.isArray(raw.rows) || !raw.coverage || (kind === "investor" ? raw.symbol !== key : raw.code !== key)) throw new Error(`raw ${kind} 형식 오류`);
+  if (!raw || raw.schema !== schema || raw.status !== "complete" || raw.prereg?.sha256 !== PREREG_HASH || !Array.isArray(raw.rows) || !raw.coverage || (kind === "investor" ? raw.symbol !== key : raw.code !== key)) throw new MeasureError("raw_invalid", `raw ${kind} 형식 오류`);
   const validDate = (d) => /^\d{8}$/.test(String(d ?? ""));
-  if (!validDate(raw.coverage.from) || !validDate(raw.coverage.to) || raw.coverage.from > raw.coverage.to || raw.rows.some((r) => !validDate(r?.stck_bsop_date) || r.stck_bsop_date < raw.coverage.from || r.stck_bsop_date > raw.coverage.to)) throw new Error(`raw ${kind} 범위 오류`);
-  if (kind === "investor" && (!Array.isArray(raw.neededDates) || !Array.isArray(raw.coverage.missingNeeded) || !validDate(raw.coverage.neededFrom) || !validDate(raw.coverage.neededTo))) throw new Error("raw investor 범위 오류");
-  if (kind === "index" && (!validDate(raw.requested?.from) || !validDate(raw.requested?.to) || raw.fields?.open !== "bstp_nmix_oprc" || raw.fields?.close !== "bstp_nmix_prpr")) throw new Error("raw index 필드 오류");
+  if (!validDate(raw.coverage.from) || !validDate(raw.coverage.to) || raw.coverage.from > raw.coverage.to || raw.rows.some((r) => !validDate(r?.stck_bsop_date) || r.stck_bsop_date < raw.coverage.from || r.stck_bsop_date > raw.coverage.to)) throw new MeasureError("raw_invalid", `raw ${kind} 범위 오류`);
+  if (kind === "investor" && (!Array.isArray(raw.neededDates) || !Array.isArray(raw.coverage.missingNeeded) || !validDate(raw.coverage.neededFrom) || !validDate(raw.coverage.neededTo))) throw new MeasureError("raw_invalid", "raw investor 범위 오류");
+  if (kind === "index" && (!validDate(raw.requested?.from) || !validDate(raw.requested?.to) || raw.fields?.open !== "bstp_nmix_oprc" || raw.fields?.close !== "bstp_nmix_prpr")) throw new MeasureError("raw_invalid", "raw index 필드 오류");
   return kind === "investor" ? raw.rows.filter((r) => !raw.coverage.missingNeeded.includes(r.stck_bsop_date)) : raw.rows;
 }
 
@@ -274,22 +278,22 @@ export function investorByDate(rows) {
 
 // Supabase의 결과 상한에 닿지 않도록 정렬한 읽기 전용 SELECT만 쓴다.
 export async function selectAll(env, table, columns, filters, order, request = fetch) {
-  if (!env.NEXT_PUBLIC_SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) throw new Error("Supabase 설정 없음");
+  if (!env.NEXT_PUBLIC_SUPABASE_URL || !env.SUPABASE_SERVICE_ROLE_KEY) throw new MeasureError("supabase_env_missing", "Supabase 설정 없음");
   let base;
   try {
     base = new URL(env.NEXT_PUBLIC_SUPABASE_URL);
     if (base.protocol !== "https:" || base.username || base.password || base.search || base.hash) throw new Error();
-  } catch { throw new Error("Supabase URL 오류"); }
+  } catch { throw new MeasureError("supabase_url_invalid", "Supabase URL 오류"); }
   const query = new URLSearchParams({ select: columns, ...filters, order });
   const rows = [];
   for (let offset = 0; ; offset += 1000) {
     let response, data;
     try {
       response = await request(`${base.href.replace(/\/$/, "")}/rest/v1/${table}?${query}`, { redirect: "error", headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`, Range: `${offset}-${offset + 999}` } });
-      if (!response.ok) throw new Error();
+      if (!response.ok) throw new MeasureError(Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ? `supabase_http_${response.status}` : "supabase_http_error");
       data = await response.json();
-    } catch { throw new Error("Supabase 조회 실패"); }
-    if (!Array.isArray(data)) throw new Error("Supabase 응답 형식 오류");
+    } catch (e) { if (e instanceof MeasureError) throw e; throw new MeasureError("supabase_request_failed", "Supabase 조회 실패"); }
+    if (!Array.isArray(data)) throw new MeasureError("supabase_response_invalid", "Supabase 응답 형식 오류");
     rows.push(...data);
     if (data.length < 1000) return rows;
   }
@@ -320,10 +324,10 @@ export function prepareDatabase(db) {
 
 // 수집 파일이 없거나 완성 전이면 그 종목의 수급은 결측으로 남긴다.
 export async function loadRawFile(rawDir, kind, key) {
-  if (!/^\d{4,6}$/.test(key)) throw new Error("raw 코드 오류");
+  if (!/^\d{4,6}$/.test(key)) throw new MeasureError("raw_invalid", "raw 코드 오류");
   let raw;
   try { raw = JSON.parse(await readFile(path.join(rawDir, `${kind}-${key}.json`), "utf8")); }
-  catch (e) { if (e.code === "ENOENT") return null; throw new Error("raw 파일 읽기 오류"); }
+  catch (e) { if (e.code === "ENOENT") return null; throw new MeasureError("raw_invalid", "raw 파일 읽기 오류"); }
   return parseRaw(raw, kind, key);
 }
 
@@ -416,7 +420,7 @@ export async function runResult({ env, request = fetch, root = ROOT, resultDir =
   const db = prepareDatabase(await loadDatabase(env, request));
   const groupCheck = checkGroups(db.items, db.calendar, db.prices);
   if (!groupCheck.pass) {
-    const error = new Error("보안주 사전 점검 미통과 — U-1·U-2 결과 중단");
+    const error = new MeasureError("security_group_failed", "보안주 사전 점검 미통과 — U-1·U-2 결과 중단");
     error.groupCheck = groupCheck;
     throw error;
   }
@@ -437,31 +441,44 @@ export async function runResult({ env, request = fetch, root = ROOT, resultDir =
     const handle = await open(report, "wx", 0o600);
     try { await handle.writeFile(`# U-1 · U-2 측정 결과\n\n결과 파일: ${path.basename(file)}\n\n\`\`\`json\n${JSON.stringify(result, (_, v) => typeof v === "number" && !Number.isFinite(v) ? String(v) : v, 2)}\n\`\`\`\n`); } finally { await handle.close(); }
   } catch {
-    const error = new Error("결과 파일 저장 후 보고서 작성 실패 — 결과 재실행 금지");
+    const error = new MeasureError("report_failed_after_result", "결과 파일 저장 후 보고서 작성 실패 — 결과 재실행 금지");
     error.reportFailedAfterResult = true;
     throw error;
   }
   return { file, report };
 }
 
-async function main() {
-  await verifyPrereg();
-  const args = process.argv.slice(2);
-  if (args.length > 1 || (args.length === 1 && args[0] !== "--check-groups")) throw new Error("지원하지 않는 모드");
-  await refuseExistingResult(path.join(os.homedir(), "stockker-logs/u12"));
+async function readEnvLocal(root) {
+  let raw;
+  try { raw = await readFile(path.join(root, ".env.local"), "utf8"); }
+  catch { throw new MeasureError("supabase_env_missing"); }
+  const env = {};
+  for (const line of raw.split("\n")) {
+    const m = line.match(/^([A-Za-z0-9_]+)=(.*)$/);
+    if (m) env[m[1]] = m[2].trim().replace(/^["']|["']$/g, "");
+  }
+  return env;
+}
+
+export async function main({ root = ROOT, args = process.argv.slice(2), resultDir = path.join(os.homedir(), "stockker-logs/u12"), request = fetch, output = console.log } = {}) {
+  await verifyPrereg(path.join(root, ".work/prereg/u1-u2.md"));
+  if (args.length > 1 || (args.length === 1 && args[0] !== "--check-groups")) throw new MeasureError("invalid_mode");
+  await refuseExistingResult(resultDir);
+  const env = await readEnvLocal(root);
   if (args[0] === "--check-groups") {
-    const result = await runCheckGroups({ env: process.env });
-    console.log(JSON.stringify(result, null, 2));
+    const result = await runCheckGroups({ env, root, resultDir, request });
+    output(JSON.stringify(result, null, 2));
     return;
   }
-  const result = await runResult({ env: process.env });
-  console.log(`결과 파일 저장: ${path.basename(result.file)} / 보고서: ${path.basename(result.report)}`);
+  const result = await runResult({ env, root, resultDir, request });
+  output(`결과 파일 저장: ${path.basename(result.file)} / 보고서: ${path.basename(result.report)}`);
 }
+
+export function errorCode(error) { return error instanceof MeasureError ? error.code : "unexpected_error"; }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   main().catch((error) => {
-    if (error.groupCheck) console.error(JSON.stringify(error.groupCheck, null, 2));
-    console.error(error.reportFailedAfterResult ? "결과 파일 저장 후 보고서 작성 실패 — 결과 재실행 금지" : "측정이 중단되었습니다. 등록안, 기존 결과, 설정 및 사전 점검을 확인하세요.");
+    console.error(errorCode(error));
     process.exitCode = 1;
   });
 }

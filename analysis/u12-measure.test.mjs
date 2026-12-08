@@ -14,7 +14,7 @@ const originalAddendumHash = "ed8fda04273dc58927bc1087d10aa8694f6c0c8ee116940767
 assert.ok(source.includes(originalHash) && source.includes(originalAddendumHash));
 const hashOf = (s) => createHash("sha256").update(s).digest("hex");
 await writeFile(modulePath, source.replace(originalHash, hashOf("가짜 등록안")).replace(originalAddendumHash, hashOf("가짜 추가 정의")).replace('const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");', 'const ROOT = process.cwd();').replace('import("typescript")', `import(${JSON.stringify(pathToFileURL(path.join(process.cwd(), "node_modules/typescript/lib/typescript.js")).href)})`));
-const { PREREG_HASH, ADDENDUM_HASH, assembleMeasurements, canonicalBars, canonicalCloses, checkGroups, compareGroups, companionGroup, correlation, indexBars, investorByDate, isCompanion, flow, loadCorporateActions, outcome, parseRaw, prepareDatabase, refuseExistingResult, runCheckGroups, runResult, selectAll, securityGrouping, stats, summarizeMeasurements, tertiles, verifyPrereg, writeResult } = await import(/* @vite-ignore */ pathToFileURL(modulePath).href);
+const { PREREG_HASH, ADDENDUM_HASH, assembleMeasurements, canonicalBars, canonicalCloses, checkGroups, compareGroups, companionGroup, correlation, errorCode, indexBars, investorByDate, isCompanion, flow, loadCorporateActions, main, outcome, parseRaw, prepareDatabase, refuseExistingResult, runCheckGroups, runResult, selectAll, securityGrouping, stats, summarizeMeasurements, tertiles, verifyPrereg, writeResult } = await import(/* @vite-ignore */ pathToFileURL(modulePath).href);
 afterAll(async () => { await rm(tempModuleDir, { recursive: true, force: true }); });
 
 async function fixtureRoot() {
@@ -214,6 +214,41 @@ test("가짜 DB로 사전 점검은 쌍 상관과 분류 건수만 반환한다"
     assert.equal(check.pairs.length, 15);
     assert.doesNotMatch(JSON.stringify(check), /day3|day1|excess|return|수익률|fake-secret/);
   } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("main은 가짜 루트의 .env.local을 읽고 설정값을 출력하지 않는다", async () => {
+  const root = await fixtureRoot();
+  try {
+    await writeFile(path.join(root, ".env.local"), "NEXT_PUBLIC_SUPABASE_URL=https://fake.test\nSUPABASE_SERVICE_ROLE_KEY='secret-test-value'\n");
+    const output = [], headers = [];
+    await main({ root, args: ["--check-groups"], resultDir: root, output: (s) => output.push(s), request: async (_, options) => { headers.push(options.headers); return { ok: true, json: async () => [] }; } });
+    assert.equal(headers.length, 4);
+    assert.equal(headers[0].apikey, "secret-test-value");
+    assert.doesNotMatch(output.join(""), /secret-test-value/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("오류 사유는 고정 코드만 반환하고 외부 메시지와 비밀값을 노출하지 않는다", async () => {
+  const root = await fixtureRoot();
+  const codeOf = async (fn) => { try { await fn(); assert.fail("오류가 필요합니다"); } catch (e) { return errorCode(e); } };
+  try {
+    const opts = { root, args: ["--check-groups"], resultDir: root };
+    assert.equal(await codeOf(() => main(opts)), "supabase_env_missing");
+    await writeFile(path.join(root, ".env.local"), "NEXT_PUBLIC_SUPABASE_URL=https://fake.test\nSUPABASE_SERVICE_ROLE_KEY=secret-test-value\n");
+    assert.equal(await codeOf(() => main({ ...opts, request: async () => ({ ok: false, status: 403 }) })), "supabase_http_403");
+    assert.equal(await codeOf(() => main({ ...opts, request: async () => { throw new Error("secret-test-value"); } })), "supabase_request_failed");
+    assert.equal(await codeOf(() => runResult({ root, resultDir: root, env: { NEXT_PUBLIC_SUPABASE_URL: "https://fake.test", SUPABASE_SERVICE_ROLE_KEY: "secret-test-value" }, request: async () => ({ ok: true, json: async () => [] }) })), "security_group_failed");
+    assert.equal(errorCode(new Error("secret-test-value")), "unexpected_error");
+    assert.equal(await codeOf(async () => parseRaw({}, "index", "0001")), "raw_invalid");
+    await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-1.md"), "변조 secret-test-value");
+    assert.equal(await codeOf(() => main(opts)), "addendum_hash_mismatch");
+    await writeFile(path.join(root, ".work/prereg/u1-u2.md"), "변조 secret-test-value");
+    assert.equal(await codeOf(() => main(opts)), "prereg_hash_mismatch");
+    await writeFile(path.join(root, ".work/prereg/u1-u2.md"), "가짜 등록안");
+    await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-1.md"), "가짜 추가 정의");
+    await writeFile(path.join(root, "result-20261208.json"), "{}");
+    assert.equal(await codeOf(() => main(opts)), "result_exists");
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("사전 점검 미통과는 U-1·U-2 결과 생성 전에 중단한다", async () => {
