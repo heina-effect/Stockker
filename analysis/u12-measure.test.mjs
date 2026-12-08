@@ -11,10 +11,11 @@ const modulePath = path.join(tempModuleDir, "measure.mjs");
 const source = await (await import("node:fs/promises")).readFile(path.join(process.cwd(), "analysis/u12-measure.mjs"), "utf8");
 const originalHash = "ba903f7f40b0631f240cbf731cb14d35689169acf69d9b6ae16728ed617c539c";
 const originalAddendumHash = "ed8fda04273dc58927bc1087d10aa8694f6c0c8ee11694076791aaa4b9251139";
-assert.ok(source.includes(originalHash) && source.includes(originalAddendumHash));
+const originalAddendum2Hash = "bddc239163e35e5916cbaaf5fe29461ce0ae9b4326434e76233852b8f7a3473c";
+assert.ok(source.includes(originalHash) && source.includes(originalAddendumHash) && source.includes(originalAddendum2Hash));
 const hashOf = (s) => createHash("sha256").update(s).digest("hex");
-await writeFile(modulePath, source.replace(originalHash, hashOf("가짜 등록안")).replace(originalAddendumHash, hashOf("가짜 추가 정의")).replace('const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");', 'const ROOT = process.cwd();').replace('import("typescript")', `import(${JSON.stringify(pathToFileURL(path.join(process.cwd(), "node_modules/typescript/lib/typescript.js")).href)})`));
-const { PREREG_HASH, ADDENDUM_HASH, assembleMeasurements, canonicalBars, canonicalCloses, checkGroups, compareGroups, companionGroup, correlation, errorCode, indexBars, investorByDate, isCompanion, flow, loadCorporateActions, main, outcome, parseRaw, prepareDatabase, refuseExistingResult, runCheckGroups, runResult, selectAll, securityGrouping, stats, summarizeMeasurements, tertiles, verifyPrereg, writeResult } = await import(/* @vite-ignore */ pathToFileURL(modulePath).href);
+await writeFile(modulePath, source.replace(originalHash, hashOf("가짜 등록안")).replace(originalAddendumHash, hashOf("가짜 추가 정의")).replace(originalAddendum2Hash, hashOf("가짜 추가 정의 2")).replace('const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");', 'const ROOT = process.cwd();').replace('import("typescript")', `import(${JSON.stringify(pathToFileURL(path.join(process.cwd(), "node_modules/typescript/lib/typescript.js")).href)})`));
+const { PREREG_HASH, ADDENDUM_HASH, ADDENDUM2_HASH, assembleMeasurements, canonicalBars, canonicalCloses, checkGroups, compareGroups, companionGroup, correlation, errorCode, indexBars, investorByDate, isCompanion, flow, loadCorporateActions, main, outcome, parseRaw, prepareDatabase, refuseExistingResult, runCheckGroups, runResult, selectAll, securityGrouping, stats, summarizeMeasurements, tertiles, verifyPrereg, writeResult } = await import(/* @vite-ignore */ pathToFileURL(modulePath).href);
 afterAll(async () => { await rm(tempModuleDir, { recursive: true, force: true }); });
 
 async function fixtureRoot() {
@@ -23,6 +24,7 @@ async function fixtureRoot() {
   await fs.mkdir(path.join(root, ".work/prereg"), { recursive: true });
   await writeFile(path.join(root, ".work/prereg/u1-u2.md"), "가짜 등록안");
   await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-1.md"), "가짜 추가 정의");
+  await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-2.md"), "가짜 추가 정의 2");
   return root;
 }
 
@@ -103,10 +105,13 @@ test("그룹 점검은 수익률 결과를 노출하지 않는다", () => {
   assert.doesNotMatch(JSON.stringify(check), /day3|day1|excess|return|수익률/);
 });
 
-test("교차 건수, 제외 사유와 빈 삼분위", () => {
-  const result = summarizeMeasurements([{ symbol: "a", date: "d", u1: "T0", u2: "F+", day3: 1, exclusions: { day1: "halted" } }]);
-  assert.equal(result.cross["T0|F+"].count, 1);
-  assert.equal(result.cross["T0|F+"].day3.mean, 1);
+test("집계에 U-1·교차가 없고, 제외 사유와 빈 삼분위는 남는다(추가 정의 2)", () => {
+  const result = summarizeMeasurements([{ symbol: "a", date: "d", u2: "F+", day3: 1, exclusions: { day1: "halted" } }]);
+  assert.equal(result.u1, undefined);
+  assert.equal(result.cross, undefined);
+  assert.equal(result.classification.u1, undefined);
+  assert.equal(result.auxiliary.T1, undefined);
+  assert.equal(result.classification.u2.positive, 1);
   assert.equal(result.exclusions.day1.halted, 1);
   assert.equal(result.fTertiles.n, 0);
 });
@@ -161,6 +166,7 @@ test("정규화된 원본으로 표본과 지수·수급 결측을 집계한다"
   const indexes = new Map([["1001", new Map(calendar.map((d) => [d, { open: 100, close: 100 }]))]]);
   const rows = assembleMeasurements(db, investors, indexes, []);
   assert.equal(rows[0].u2, "F+");
+  assert.ok(!("u1" in rows[0]) && !("t" in rows[0]));
   assert.ok(Math.abs(rows[0].day3 + 0.257) < 1e-10);
   assert.equal(assembleMeasurements(db, investors, new Map(), [])[0].exclusions.day3, "price_missing");
 });
@@ -237,28 +243,71 @@ test("오류 사유는 고정 코드만 반환하고 외부 메시지와 비밀�
     await writeFile(path.join(root, ".env.local"), "NEXT_PUBLIC_SUPABASE_URL=https://fake.test\nSUPABASE_SERVICE_ROLE_KEY=secret-test-value\n");
     assert.equal(await codeOf(() => main({ ...opts, request: async () => ({ ok: false, status: 403 }) })), "supabase_http_403");
     assert.equal(await codeOf(() => main({ ...opts, request: async () => { throw new Error("secret-test-value"); } })), "supabase_request_failed");
-    assert.equal(await codeOf(() => runResult({ root, resultDir: root, env: { NEXT_PUBLIC_SUPABASE_URL: "https://fake.test", SUPABASE_SERVICE_ROLE_KEY: "secret-test-value" }, request: async () => ({ ok: true, json: async () => [] }) })), "security_group_failed");
     assert.equal(errorCode(new Error("secret-test-value")), "unexpected_error");
     assert.equal(await codeOf(async () => parseRaw({}, "index", "0001")), "raw_invalid");
+    await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-2.md"), "변조 secret-test-value");
+    assert.equal(await codeOf(() => main(opts)), "addendum2_hash_mismatch");
     await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-1.md"), "변조 secret-test-value");
     assert.equal(await codeOf(() => main(opts)), "addendum_hash_mismatch");
     await writeFile(path.join(root, ".work/prereg/u1-u2.md"), "변조 secret-test-value");
     assert.equal(await codeOf(() => main(opts)), "prereg_hash_mismatch");
     await writeFile(path.join(root, ".work/prereg/u1-u2.md"), "가짜 등록안");
     await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-1.md"), "가짜 추가 정의");
+    await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-2.md"), "가짜 추가 정의 2");
     await writeFile(path.join(root, "result-20261208.json"), "{}");
     assert.equal(await codeOf(() => main(opts)), "result_exists");
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("사전 점검 미통과는 U-1·U-2 결과 생성 전에 중단한다", async () => {
-  const dir = await fixtureRoot();
+test("보안주 점검(A1) 미통과여도 U-2 를 산출하고, 결과·보고서에 U-1 필드가 없다(추가 정의 2)", async () => {
+  const root = await fixtureRoot();
   try {
-    const tables = { overnight_screening_items: [], stock_trajectory: [], trading_calendar: [], stock_master: [] };
+    const fs = await import("node:fs/promises");
+    await fs.mkdir(path.join(root, "src/server/screening"), { recursive: true });
+    await writeFile(path.join(root, "src/server/screening/corporate-actions.ts"), "export const CORPORATE_ACTIONS = [];\n");
+    const calendar = ["20260708", "20260709", "20260710", "20260713", "20260714", "20260715"];
+    const item = { id: 1, symbol: "090710", date: calendar[0], change_rate: "2", volume_ratio: "3" };
+    // 보안주 궤적이 없어 A1 은 미통과다
+    const tables = {
+      overnight_screening_items: [item],
+      stock_trajectory: calendar.map((trade_date, i) => ({ symbol: "090710", trade_date, open: 100, close: i === 3 ? 110 : 100, is_halted: false })),
+      trading_calendar: calendar.map((trade_date) => ({ trade_date })),
+      stock_master: [{ symbol: "090710", market: "KOSDAQ" }],
+    };
+    const db = prepareDatabase({ items: tables.overnight_screening_items, trajectory: tables.stock_trajectory, calendar: tables.trading_calendar, master: tables.stock_master });
+    assert.equal(checkGroups(db.items, db.calendar, db.prices).pass, false);
+    const resultDir = path.join(root, "output");
+    await fs.mkdir(path.join(resultDir, "raw"), { recursive: true });
+    const common = { status: "complete", prereg: { sha256: PREREG_HASH } };
+    await writeFile(path.join(resultDir, "raw/investor-090710.json"), JSON.stringify({ ...common, schema: "u12-investor/1", symbol: "090710", neededDates: [calendar[0]], coverage: { from: calendar[0], to: calendar[0], neededFrom: calendar[0], neededTo: calendar[0], missingNeeded: [] }, rows: [{ stck_bsop_date: calendar[0], frgn_ntby_tr_pbmn: "2", orgn_ntby_tr_pbmn: "-1", acml_tr_pbmn: "10000000" }] }));
+    await writeFile(path.join(resultDir, "raw/index-1001.json"), JSON.stringify({ ...common, schema: "u12-index/1", code: "1001", requested: { from: "20260701", to: "20261207" }, fields: { open: "bstp_nmix_oprc", close: "bstp_nmix_prpr" }, coverage: { from: calendar[0], to: calendar.at(-1) }, rows: calendar.map((d) => ({ stck_bsop_date: d, bstp_nmix_oprc: "100", bstp_nmix_prpr: "100" })) }));
     const fake = async (url) => ({ ok: true, json: async () => tables[new URL(url).pathname.split("/").at(-1)] });
-    await assert.rejects(runResult({ root: dir, resultDir: dir, env: { NEXT_PUBLIC_SUPABASE_URL: "https://fake.test", SUPABASE_SERVICE_ROLE_KEY: "fake" }, request: fake }), /미통과/);
-    await refuseExistingResult(dir);
-  } finally { await rm(dir, { recursive: true, force: true }); }
+    const output = await runResult({ root, resultDir, now: new Date("2026-12-08T00:00:00Z"), env: { NEXT_PUBLIC_SUPABASE_URL: "https://fake.test", SUPABASE_SERVICE_ROLE_KEY: "fake" }, request: fake });
+    const result = JSON.parse(await fs.readFile(output.file, "utf8"));
+    assert.equal(result.classification.u2.positive, 1);
+    assert.equal(result.u2.day3.positive.rows.n, 1);
+    assert.equal(result.addendum2Hash, ADDENDUM2_HASH);
+    for (const key of ["u1", "cross", "groupCheck"]) assert.equal(result[key], undefined);
+    assert.equal(result.classification.u1, undefined);
+    assert.ok(!("T1" in result.auxiliary) && !("T2plus" in result.auxiliary));
+    const report = await fs.readFile(output.report, "utf8");
+    assert.equal(report.split("\n")[0], "U-1: 점검 미통과로 종료, 결과 미산출");
+    assert.doesNotMatch(report, /"u1"|"cross"|"groupCheck"|T1\+|T2plus/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("추가 정의 2 해시 불일치면 사전 점검·결과 실행 모두 DB 접근 전 중단", async () => {
+  const root = await fixtureRoot();
+  try {
+    await writeFile(path.join(root, ".work/prereg/u1-u2-addendum-2.md"), "변조");
+    let calls = 0;
+    const opts = { root, resultDir: root, env: {}, request: async () => { calls++; } };
+    await assert.rejects(runCheckGroups(opts), /추가 정의 2 해시 불일치/);
+    await assert.rejects(runResult(opts), /추가 정의 2 해시 불일치/);
+    await assert.rejects(main({ ...opts, args: [] }), (e) => errorCode(e) === "addendum2_hash_mismatch");
+    assert.equal(calls, 0);
+    await refuseExistingResult(root);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 test("보안주 연결 성분: 3개는 실패, 선으로 이어진 4개는 통과, 두 쌍은 실패", () => {
@@ -297,7 +346,7 @@ test("추가 정의 해시 불일치면 사전 점검·결과 실행 모두 DB �
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("가짜 사전 점검 통과 뒤 결과와 모든 집계가 포함된 보고서만 저장한다", async () => {
+test("결과와 U-2 집계가 포함된 보고서만 저장한다", async () => {
   const root = await fixtureRoot();
   try {
     const fs = await import("node:fs/promises");
@@ -311,9 +360,10 @@ test("가짜 사전 점검 통과 뒤 결과와 모든 집계가 포함된 보�
     const output = await runResult({ root, resultDir: path.join(root, "output"), now: new Date("2026-12-08T00:00:00Z"), env: { NEXT_PUBLIC_SUPABASE_URL: "https://fake.test", SUPABASE_SERVICE_ROLE_KEY: "fake" }, request: fake });
     const result = JSON.parse(await fs.readFile(output.file, "utf8"));
     const report = await fs.readFile(output.report, "utf8");
-    assert.equal(result.groupCheck.pass, true);
     assert.equal(result.addendumHash, ADDENDUM_HASH);
-    assert.ok(report.includes('"exclusions"') && report.includes('"fTertiles"') && report.includes('"cross"'));
+    assert.equal(result.addendum2Hash, ADDENDUM2_HASH);
+    assert.ok(report.includes('"exclusions"') && report.includes('"fTertiles"') && report.includes('"u2"'));
+    assert.ok(!report.includes('"cross"') && !report.includes('"groupCheck"'));
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 

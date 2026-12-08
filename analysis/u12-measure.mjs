@@ -6,6 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const PREREG_HASH = "ba903f7f40b0631f240cbf731cb14d35689169acf69d9b6ae16728ed617c539c";
 export const ADDENDUM_HASH = "ed8fda04273dc58927bc1087d10aa8694f6c0c8ee11694076791aaa4b9251139";
+// 추가 정의 2: U-1 은 보안주 점검 미통과로 결과 없이 종료, U-2 는 점검과 분리해 단독 실행
+export const ADDENDUM2_HASH = "bddc239163e35e5916cbaaf5fe29461ce0ae9b4326434e76233852b8f7a3473c";
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COST = 0.257;
 export const SECURITY_STOCKS = ["263860", "053800", "356680", "158430", "203650", "456010"];
@@ -14,11 +16,13 @@ class MeasureError extends Error {
   constructor(code, message = code) { super(message); this.code = code; }
 }
 
-export async function verifyPrereg(file = path.join(ROOT, ".work/prereg/u1-u2.md"), addendumFile = path.join(path.dirname(file), "u1-u2-addendum-1.md")) {
+export async function verifyPrereg(file = path.join(ROOT, ".work/prereg/u1-u2.md"), addendumFile = path.join(path.dirname(file), "u1-u2-addendum-1.md"), addendum2File = path.join(path.dirname(file), "u1-u2-addendum-2.md")) {
   const hash = createHash("sha256").update(await readFile(file)).digest("hex");
   if (hash !== PREREG_HASH) throw new MeasureError("prereg_hash_mismatch", "사전 등록 해시 불일치");
   const addendumHash = createHash("sha256").update(await readFile(addendumFile)).digest("hex");
   if (addendumHash !== ADDENDUM_HASH) throw new MeasureError("addendum_hash_mismatch", "추가 정의 해시 불일치");
+  const addendum2Hash = createHash("sha256").update(await readFile(addendum2File)).digest("hex");
+  if (addendum2Hash !== ADDENDUM2_HASH) throw new MeasureError("addendum2_hash_mismatch", "추가 정의 2 해시 불일치");
 }
 
 export async function refuseExistingResult(dir) {
@@ -157,27 +161,22 @@ export function outcome(item, calendar, stock, index, actions, horizon) {
   return { value: (ck / c0 - 1) * 100 - (ik / i0 - 1) * 100 - COST, reason: null };
 }
 
-// 각 행은 독립 계산에서 얻은 묶음·호라이즌 값을 담는다. 원자료 입력 형식은 여기서 결정하지 않는다.
+// 각 행은 U-2 묶음·호라이즌 값을 담는다(추가 정의 2: U-1 결과·U-1×U-2 교차는 산출하지 않는다). 원자료 입력 형식은 여기서 결정하지 않는다.
 export function summarizeMeasurements(rows) {
   const horizons = ["RO", "day1", "day3", "day5"];
-  const u1 = {}, u2 = {}, cross = {}, exclusions = {};
+  const u2 = {}, exclusions = {};
   for (const h of horizons) {
     const valid = rows.filter((r) => Number.isFinite(r[h]));
-    u1[h] = compareGroups(valid.filter((r) => r.u1 === "T1+"), valid.filter((r) => r.u1 === "T0"), h);
     u2[h] = compareGroups(valid.filter((r) => r.u2 === "F+"), valid.filter((r) => r.u2 === "F-"), h);
-    if (h !== "day3") { delete u1[h].verdict; delete u2[h].verdict; }
+    if (h !== "day3") delete u2[h].verdict;
     exclusions[h] = {};
     for (const r of rows.filter((r) => !Number.isFinite(r[h]))) {
       const reason = r.exclusions?.[h] ?? "missing";
       exclusions[h][reason] = (exclusions[h][reason] ?? 0) + 1;
     }
   }
-  for (const a of ["T0", "T1+"]) for (const b of ["F+", "F-"]) {
-    const cell = rows.filter((r) => r.u1 === a && r.u2 === b);
-    cross[`${a}|${b}`] = { count: cell.length, day3: stats(cell.map((r) => r.day3)) };
-  }
   const auxiliary = {};
-  for (const [name, predicate] of Object.entries({ T1: (r) => r.t === 1, T2plus: (r) => r.t >= 2, both_buy: (r) => r.direction === "both_buy", one_side: (r) => r.direction === "one_side", both_sell: (r) => r.direction === "both_sell" })) {
+  for (const [name, predicate] of Object.entries({ both_buy: (r) => r.direction === "both_buy", one_side: (r) => r.direction === "one_side", both_sell: (r) => r.direction === "both_sell" })) {
     const group = rows.filter(predicate);
     auxiliary[name] = { count: group.length, day3: stats(group.map((r) => r.day3)) };
   }
@@ -186,10 +185,9 @@ export function summarizeMeasurements(rows) {
     return [g, { change: stats(r.map((v) => v.change)), volumeRatio: stats(r.map((v) => v.volumeRatio)) }];
   }));
   const classification = {
-    u1: { T0: rows.filter((r) => r.u1 === "T0").length, T1plus: rows.filter((r) => r.u1 === "T1+").length, unclassified: rows.filter((r) => r.u1 == null).length },
     u2: { positive: rows.filter((r) => r.u2 === "F+").length, negative: rows.filter((r) => r.u2 === "F-").length, zero: rows.filter((r) => r.flowReason === "zero").length, missing: rows.filter((r) => r.flowReason === "missing").length },
   };
-  return { classification, u1, u2, exclusions, cross, auxiliary, diagnostics, fTertiles: tertiles(rows) };
+  return { classification, u2, exclusions, auxiliary, diagnostics, fTertiles: tertiles(rows) };
 }
 
 export function tertiles(rows) {
@@ -357,11 +355,10 @@ export async function loadCorporateActions(file = path.join(ROOT, "src/server/sc
 export function assembleMeasurements(db, investors, indexes, actions) {
   const result = [];
   for (const item of db.items.filter((r) => r.date >= "20260708" && r.date <= "20261120")) {
-    const t = companionGroup(item, db.items, db.calendar, db.prices);
     const investor = investors.get(item.symbol)?.get(item.date);
     const f = investor ? flow(...investor) : { group: null, value: null, reason: "missing" };
     const code = db.markets.get(item.symbol) === "KOSPI" ? "0001" : db.markets.get(item.symbol) === "KOSDAQ" ? "1001" : null;
-    const row = { ...item, u1: t.group, t: t.t, u2: f.group, flowReason: f.reason, direction: f.direction, f: f.value, exclusions: {} };
+    const row = { ...item, u2: f.group, flowReason: f.reason, direction: f.direction, f: f.value, exclusions: {} };
     for (const h of ["RO", "day1", "day3", "day5"]) {
       const value = code ? outcome(item, db.calendar, db.bars.get(item.symbol) ?? new Map(), indexes.get(code) ?? new Map(), actions, h) : { value: null, reason: "market_missing" };
       row[h] = value.value;
@@ -418,19 +415,14 @@ export async function runResult({ env, request = fetch, root = ROOT, resultDir =
   await verifyPrereg(preregFile);
   await refuseExistingResult(resultDir);
   const db = prepareDatabase(await loadDatabase(env, request));
-  const groupCheck = checkGroups(db.items, db.calendar, db.prices);
-  if (!groupCheck.pass) {
-    const error = new MeasureError("security_group_failed", "보안주 사전 점검 미통과 — U-1·U-2 결과 중단");
-    error.groupCheck = groupCheck;
-    throw error;
-  }
+  // 추가 정의 2: 보안주 점검(A1)은 U-1 전용이라 결과 모드에서는 돌리지도, 중단 조건으로 쓰지도 않는다
   const kst = new Date(now.getTime() + 9 * 3600000).toISOString();
   const date = kst.slice(0, 10).replaceAll("-", "");
   let result;
   const file = await writeResult(resultDir, date, async () => {
     const actions = await loadCorporateActions(path.join(root, "src/server/screening/corporate-actions.ts"));
     const rows = await loadMeasurementInputs(db, path.join(resultDir, "raw"), actions);
-    result = { preregHash: PREREG_HASH, addendumHash: ADDENDUM_HASH, groupCheck, ...summarizeMeasurements(rows) };
+    result = { preregHash: PREREG_HASH, addendumHash: ADDENDUM_HASH, addendum2Hash: ADDENDUM2_HASH, ...summarizeMeasurements(rows) };
     return result;
   }, preregFile);
   let report;
@@ -439,7 +431,7 @@ export async function runResult({ env, request = fetch, root = ROOT, resultDir =
     await mkdir(reports, { recursive: true });
     report = path.join(reports, `${kst.slice(0, 10)}-${kst.slice(11, 16).replace(":", "")}-u12-measure.md`);
     const handle = await open(report, "wx", 0o600);
-    try { await handle.writeFile(`# U-1 · U-2 측정 결과\n\n결과 파일: ${path.basename(file)}\n\n\`\`\`json\n${JSON.stringify(result, (_, v) => typeof v === "number" && !Number.isFinite(v) ? String(v) : v, 2)}\n\`\`\`\n`); } finally { await handle.close(); }
+    try { await handle.writeFile(`U-1: 점검 미통과로 종료, 결과 미산출\n\n# U-2 측정 결과\n\n결과 파일: ${path.basename(file)}\n\n\`\`\`json\n${JSON.stringify(result, (_, v) => typeof v === "number" && !Number.isFinite(v) ? String(v) : v, 2)}\n\`\`\`\n`); } finally { await handle.close(); }
   } catch {
     const error = new MeasureError("report_failed_after_result", "결과 파일 저장 후 보고서 작성 실패 — 결과 재실행 금지");
     error.reportFailedAfterResult = true;
