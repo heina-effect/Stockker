@@ -322,7 +322,7 @@ export function prepareDatabase(db) {
 
 // 수집 파일이 없거나 완성 전이면 그 종목의 수급은 결측으로 남긴다.
 export async function loadRawFile(rawDir, kind, key) {
-  if (!/^\d{4,6}$/.test(key)) throw new MeasureError("raw_invalid", "raw 코드 오류");
+  if (!/^[0-9A-Z]{4,6}$/.test(key)) throw new MeasureError("raw_invalid", "raw 코드 오류");
   let raw;
   try { raw = JSON.parse(await readFile(path.join(rawDir, `${kind}-${key}.json`), "utf8")); }
   catch (e) { if (e.code === "ENOENT") return null; throw new MeasureError("raw_invalid", "raw 파일 읽기 오류"); }

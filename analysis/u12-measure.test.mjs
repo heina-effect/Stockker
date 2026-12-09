@@ -15,7 +15,7 @@ const originalAddendum2Hash = "bddc239163e35e5916cbaaf5fe29461ce0ae9b4326434e762
 assert.ok(source.includes(originalHash) && source.includes(originalAddendumHash) && source.includes(originalAddendum2Hash));
 const hashOf = (s) => createHash("sha256").update(s).digest("hex");
 await writeFile(modulePath, source.replace(originalHash, hashOf("가짜 등록안")).replace(originalAddendumHash, hashOf("가짜 추가 정의")).replace(originalAddendum2Hash, hashOf("가짜 추가 정의 2")).replace('const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");', 'const ROOT = process.cwd();').replace('import("typescript")', `import(${JSON.stringify(pathToFileURL(path.join(process.cwd(), "node_modules/typescript/lib/typescript.js")).href)})`));
-const { PREREG_HASH, ADDENDUM_HASH, ADDENDUM2_HASH, assembleMeasurements, canonicalBars, canonicalCloses, checkGroups, compareGroups, companionGroup, correlation, errorCode, indexBars, investorByDate, isCompanion, flow, loadCorporateActions, main, outcome, parseRaw, prepareDatabase, refuseExistingResult, runCheckGroups, runResult, selectAll, securityGrouping, stats, summarizeMeasurements, tertiles, verifyPrereg, writeResult } = await import(/* @vite-ignore */ pathToFileURL(modulePath).href);
+const { PREREG_HASH, ADDENDUM_HASH, ADDENDUM2_HASH, assembleMeasurements, canonicalBars, canonicalCloses, checkGroups, compareGroups, companionGroup, correlation, errorCode, indexBars, investorByDate, isCompanion, flow, loadCorporateActions, loadRawFile, main, outcome, parseRaw, prepareDatabase, refuseExistingResult, runCheckGroups, runResult, selectAll, securityGrouping, stats, summarizeMeasurements, tertiles, verifyPrereg, writeResult } = await import(/* @vite-ignore */ pathToFileURL(modulePath).href);
 afterAll(async () => { await rm(tempModuleDir, { recursive: true, force: true }); });
 
 async function fixtureRoot() {
@@ -140,6 +140,17 @@ test("수집기 원문 형식과 누락·불일치를 검증한다", () => {
   assert.equal(parseRaw({ ...investor, coverage: { ...investor.coverage, missingNeeded: ["20260708"] } }, "investor", "090710").length, 0);
   const duplicate = [...investor.rows, { ...investor.rows[0], frgn_ntby_tr_pbmn: "3" }];
   assert.equal(investorByDate(duplicate).has("20260708"), false);
+});
+
+test("영문이 섞인 종목코드는 수급 파일을 읽고 경로 문자는 거절한다", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "u12-symbol-"));
+  try {
+    const row = { stck_bsop_date: "20260708", frgn_ntby_tr_pbmn: "2" };
+    const raw = { status: "complete", schema: "u12-investor/1", prereg: { sha256: PREREG_HASH }, symbol: "0035S0", neededDates: ["20260708"], coverage: { from: "20260708", to: "20260708", neededFrom: "20260708", neededTo: "20260708", missingNeeded: [] }, rows: [row] };
+    await writeFile(path.join(dir, "investor-0035S0.json"), JSON.stringify(raw));
+    assert.deepEqual(await loadRawFile(dir, "investor", "0035S0"), [row]);
+    await assert.rejects(loadRawFile(dir, "investor", "../x"), (error) => errorCode(error) === "raw_invalid");
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
 
 test("Supabase는 select만 페이지네이션하고 오류 원문을 감춘다", async () => {
