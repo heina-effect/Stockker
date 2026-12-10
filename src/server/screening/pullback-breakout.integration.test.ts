@@ -4,10 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // 고점 갱신일 통합 시나리오(55 재리뷰): 저장 실행(runPullbackWatch)이 메모리 DB 에 쓰고, 같은 DB 를 목록(getPullbackWatchList)과
 // 일일 스냅샷(buildDailySnapshot)이 읽는다. 고점을 갱신한 종목은 rally 상태라 재돌파 대기 목록에서 빠지지만,
 // 그날 갱신 전 구간에 붙은 rebreak·box_break 는 breakouts 로 화면·스냅샷에 남아야 한다.
-const h = vi.hoisted(() => ({ db: {} as Record<string, any[]>, daily: vi.fn(), ledger: [] as any[] }));
+const h = vi.hoisted(() => ({ db: {} as Record<string, any[]>, daily: vi.fn(), ledger: [] as any[], today: "20260210" }));
 
 vi.mock("@/server/kis/rest-client", () => ({ getDomesticStockDailyAdjustedRecent: h.daily }));
-vi.mock("@/server/screening/storage", () => ({ formatKSTDateCompact: () => "20260210" }));
+vi.mock("@/server/screening/storage", () => ({ formatKSTDateCompact: () => h.today }));
 vi.mock("@/server/ops/daily-check", () => ({ buildDailyCheck: async () => ({ status: 200, body: { ok: true } }) }));
 vi.mock("@/server/screening/box-break-ledger", () => ({
   readLedger: async () => ({ entries: h.ledger, error: null }),
@@ -106,6 +106,7 @@ describe("고점 갱신일 돌파 사건 — 저장 실행 → 목록 → 일일
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-02-10T06:43:00Z")); // 15:43 KST — run_at 이 그 저장일에 든다
     h.ledger = [];
+    h.today = "20260210";
   });
   afterEach(() => vi.useRealTimers());
 
@@ -150,6 +151,39 @@ describe("고점 갱신일 돌파 사건 — 저장 실행 → 목록 → 일일
     const snap = await buildDailySnapshot("20260210");
     expect(snap.pullback.items[0]).toMatchObject({ boxHigh: 1080, boxBreakToday: true, group: "caution" });
     expect(snap.pullback.breakouts).toEqual(list.breakouts);
+  });
+
+  it("B 와 B+1: 저장 실행→목록→스냅샷 모두 박스 상단이 그 box_break 기준가로 같고, B+1 에는 사건이 늘지 않는다(57-B)", async () => {
+    scenario({ o: 1076, hi: 1095, lo: 1074, c: 1085, v: 3000 }); // B = 02-10, 상단 1080
+    await runPullbackWatch({ now: new Date("2026-02-10T06:43:00Z"), afterSave: true });
+    const dayB = await getPullbackWatchList();
+    const snapB = await buildDailySnapshot("20260210");
+    expect(dayB.items[0]).toMatchObject({ boxHigh: 1080, boxBreakToday: true, boxBreak: { date: "20260210", days: 0 } });
+
+    // B+1(02-11): 종가 1088 은 고정 상단 1080 위, 고가 1092 < 고점 1100 이라 같은 구간 그대로
+    const next = "20260211";
+    const bar = { o: 1085, hi: 1092, lo: 1080, c: 1088, v: 1500 };
+    const kis = await h.daily();
+    h.daily.mockResolvedValue([{ stck_bsop_date: next, stck_oprc: String(bar.o), stck_hgpr: String(bar.hi), stck_lwpr: String(bar.lo), stck_clpr: String(bar.c), acml_vol: String(bar.v) }, ...kis]);
+    h.db.trading_calendar.push({ trade_date: next });
+    const disc = h.db.overnight_screening_items[0].date;
+    h.db.stock_trajectory.push({ symbol: "000001", discovery_date: disc, trade_date: next, open: bar.o, high: bar.hi, low: bar.lo, close: bar.c, volume: bar.v, created_at: `${next}T06:42:00Z` });
+    h.today = next;
+    vi.setSystemTime(new Date("2026-02-11T06:43:00Z"));
+    const run = await runPullbackWatch({ now: new Date("2026-02-11T06:43:00Z"), afterSave: true });
+    expect(run.ok).toBe(true);
+    expect(h.db.pullback_events.filter((e) => e.type === "box_break")).toHaveLength(1);
+
+    const dayB1 = await getPullbackWatchList();
+    const snapB1 = await buildDailySnapshot(next);
+    expect(dayB1.date).toBe(next);
+    const it1 = dayB1.items[0];
+    expect({ boxHigh: it1.boxHigh, boxLow: it1.boxLow, close: it1.close, boxBreakToday: it1.boxBreakToday, boxBreak: it1.boxBreak, group: it1.group }).toEqual({
+      boxHigh: 1080, boxLow: 1070, close: 1088, boxBreakToday: false, boxBreak: { date: "20260210", days: 1 }, group: "caution",
+    });
+    expect(it1.prevGroup).toBe("caution"); // 전날(B)도 같은 규칙으로 주의
+    for (const snap of [snapB, snapB1]) expect(snap.pullback.items[0].boxHigh).toBe(h.db.pullback_events.find((e) => e.type === "box_break")!.price);
+    expect(snapB1.pullback.items[0]).toMatchObject({ boxBreak: { date: "20260210", days: 1 } });
   });
 
   it("다음 날 목록의 최근 사건은 지금 구간 고점일 사건으로 갱신 전 구간의 rebreak 를 보인다", async () => {

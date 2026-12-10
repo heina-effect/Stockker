@@ -217,15 +217,23 @@ describe("PullbackWatchSection (49)", () => {
     expect(screen.getByText("이 기준일에는 눌림 구간에 있는 종목이 없습니다.")).toBeTruthy();
   });
 
-  it("오늘 박스 돌파 종목은 대기에서 빠져 주의 맨 앞에, 칸 추가 없이 박스 상단 칸에 '오늘 박스 돌파'로 보인다(57)", async () => {
-    mockList([item("가까움", pctAt(1)), item("하락", { tags: ["falling"] }), item("돌파", { boxHigh: 10400, boxBreakToday: true })]);
+  it("박스 돌파 종목은 대기에서 빠져 주의 맨 앞에, 칸 추가 없이 상단 칸에 오늘 박스 돌파·돌파 후 N일·박스 안 복귀로 보인다(57-B)", async () => {
+    mockList([
+      item("가까움", pctAt(1)),
+      item("하락", { tags: ["falling"] }),
+      item("돌파", { boxHigh: 10400, boxBreakToday: true, boxBreak: { date: "20261204", days: 0 } }),
+      item("이후", { boxHigh: 10400, boxBreak: { date: "20261201", days: 3 } }),
+      item("복귀", { boxHigh: 10600, boxBreak: { date: "20261201", days: 3 } }),
+    ]);
     render(<PullbackWatchSection />);
     const ready = await screen.findByRole("table", { name: "재돌파 대기 — 대기" });
     expect(names(ready)).toEqual(["가까움"]);
-    fireEvent.click(screen.getByRole("button", { name: /주의 2건/ }));
+    fireEvent.click(screen.getByRole("button", { name: /주의 4건/ }));
     const caution = screen.getByRole("table", { name: "재돌파 대기 — 주의" });
-    expect(names(caution)).toEqual(["돌파", "하락"]);
+    expect(names(caution).slice(-1)).toEqual(["하락"]);
     expect(within(caution).getByText("오늘 박스 돌파")).toBeTruthy();
+    expect(within(caution).getByText("돌파 후 3일")).toBeTruthy();
+    expect(within(caution).getByText("돌파 후 3일 · 박스 안 복귀")).toBeTruthy();
     expect(within(caution).getAllByRole("columnheader").length).toBe(within(ready).getAllByRole("columnheader").length);
   });
 });
