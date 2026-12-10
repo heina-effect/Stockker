@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { PullbackWatchSection } from "./pullback-watch-section";
 
-// 재돌파 대기 표(49): 대기·주의 묶음, 정렬, 줄 펼침, 0건 문구, 모바일 칸
+// 재돌파 대기 표(49): 대기·주의 묶음, 정렬, 줄 펼침, 0건 문구, 모바일 칸. 55: 기준가 칸은 종가 박스 상단·하단
 const item = (name: string, over: object = {}) => ({
   symbol: name,
   name,
@@ -15,17 +15,24 @@ const item = (name: string, over: object = {}) => ({
   fibPrices: {},
   pullbackHigh: 11000,
   close: 10500,
-  triggers: { rebound: 10500, reboundPct: 0, rebreak: 11000, rebreakPct: 4.8 },
-  stopLoss: { price: 10000, vsA: -9.1, vsB: -4.8, wide: false, bHidden: false },
+  triggers: { rebound: 10500, reboundPct: 0, peakBreak: 11000, peakBreakPct: 4.8 },
+  peakBreak: 11000,
+  boxStatus: "ok",
+  boxHigh: 11000,
+  boxLow: 10000,
+  boxDays: 5,
+  stopLoss: { price: 10000, vsBox: -9.1, vsB: -4.8, wide: false, bHidden: false },
   tags: [],
   recent: [{ date: "20261204", state: "pullback", depth: 0.3, close: 10500 }],
   latestEvent: null,
   ...over,
 });
-const pctAt = (p: number) => ({ triggers: { rebound: 10500, reboundPct: 0, rebreak: 11000, rebreakPct: p } });
+// 종가 10,500 대비 박스 상단까지 p%
+const pctAt = (p: number) => ({ boxHigh: 10500 * (1 + p / 100) });
+const forming = { boxStatus: "forming", boxHigh: null, boxLow: null, boxDays: 2, stopLoss: null };
 
-function mockList(items: object[], change: object | null = null) {
-  global.fetch = vi.fn().mockResolvedValue({ json: async () => ({ ok: true, date: "20261204", items, change }) }) as any;
+function mockList(items: object[], change: object | null = null, extra: object = {}) {
+  global.fetch = vi.fn().mockResolvedValue({ json: async () => ({ ok: true, date: "20261204", items, change, ...extra }) }) as any;
 }
 const names = (table: HTMLElement) => within(table).getAllByRole("button").map((b) => b.textContent?.replace(/^[▸▾]/, ""));
 
@@ -35,11 +42,12 @@ describe("PullbackWatchSection (49)", () => {
     vi.restoreAllMocks();
   });
 
-  it("대기는 재돌파가까지 % 작은 순, 주의는 기본 접힘이고 꼬리표 우선순위 순", async () => {
+  it("대기는 박스 상단까지 % 작은 순, 주의는 기본 접힘이고 사유 우선순위 순", async () => {
     mockList([
       item("먼곳", pctAt(9)),
       item("가까움", pctAt(1)),
-      item("손절큼", { stopLoss: { price: 9000, vsA: -18.2, vsB: null, wide: true, bHidden: true } }),
+      item("손절큼", { boxLow: 9000, stopLoss: { price: 9000, vsBox: -18.2, vsB: null, wide: true, bHidden: true } }),
+      item("형성중", forming),
       item("횡보", { tags: ["long_sideways"] }),
       item("하락", { tags: ["falling"] }),
     ]);
@@ -48,12 +56,13 @@ describe("PullbackWatchSection (49)", () => {
     expect(names(ready)).toEqual(["가까움", "먼곳"]);
     expect(screen.queryByRole("table", { name: "재돌파 대기 — 주의" })).toBeNull();
 
-    const toggle = screen.getByRole("button", { name: /주의 3건/ });
+    const toggle = screen.getByRole("button", { name: /주의 4건/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
-    expect(names(screen.getByRole("table", { name: "재돌파 대기 — 주의" }))).toEqual(["하락", "횡보", "손절큼"]);
-    expect(screen.getByText(/기존 저점 9,000원 아래/)).toBeTruthy();
+    expect(names(screen.getByRole("table", { name: "재돌파 대기 — 주의" }))).toEqual(["하락", "횡보", "손절큼", "형성중"]);
+    expect(screen.getByText(/박스 하단 9,000원 아래/)).toBeTruthy();
+    expect(screen.getByText(/박스 형성 중입니다. 고점 이틀 뒤부터 저장된 종가가 2거래일이고, 3거래일이 되면/)).toBeTruthy();
   });
 
   it("줄을 누르면 마지막 포착·B·최근 저장일이 펼쳐진다", async () => {
@@ -66,6 +75,7 @@ describe("PullbackWatchSection (49)", () => {
     expect(row.getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByText("11/20 · 11,500원 · 공격형")).toBeTruthy();
     expect(screen.getByText("반등 확인가(B) · 종가 대비").nextElementSibling?.textContent).toBe("10,500원 (0.0%)");
+    expect(screen.getByText("고점 돌파가 · 종가 대비").nextElementSibling?.textContent).toBe("11,000원 (+4.8%)");
     const record = screen.getByText("12/04 · 눌림").closest("li")!;
     expect(within(record).getByText("종가 10,500원")).toBeTruthy();
     expect(within(record).getByText("되돌림 30%")).toBeTruthy();
@@ -77,12 +87,12 @@ describe("PullbackWatchSection (49)", () => {
     const ready = await screen.findByRole("table", { name: "재돌파 대기 — 대기" });
     expect(within(ready).getByText(/직전 상승폭의 68.0%/)).toBeTruthy();
     expect(within(ready).queryByText("주의 이유와 확인할 점")).toBeNull();
-    expect(within(ready).getByText("+4.8%").className).toContain("text-red-700");
+    expect(within(ready).getByText("+4.8%").className).toContain("text-red-700"); // 박스 상단 11,000 / 종가 10,500
     expect(within(ready).getByText("-9.1%").className).toContain("text-blue-700");
   });
 
-  it("B ≥ A 면 펼침의 B 는 —", async () => {
-    mockList([item("가나", { stopLoss: { price: 10000, vsA: -9.1, vsB: null, wide: false, bHidden: true } })]);
+  it("B ≥ 고점 돌파가면 펼침의 B 는 —", async () => {
+    mockList([item("가나", { stopLoss: { price: 10000, vsBox: -9.1, vsB: null, wide: false, bHidden: true } })]);
     render(<PullbackWatchSection />);
     fireEvent.click(await screen.findByRole("button", { name: /가나/ }));
     expect(screen.getByText("반등 확인가(B) · 종가 대비").nextElementSibling?.textContent).toBe("—");
@@ -100,7 +110,7 @@ describe("PullbackWatchSection (49)", () => {
     render(<PullbackWatchSection />);
     const table = await screen.findByRole("table", { name: "재돌파 대기 — 대기" });
     const heads = within(table).getAllByRole("columnheader");
-    expect(heads.map((h) => h.textContent)).toEqual(["종목", "종가", "재돌파 기준가", "눌림 최저가", "최근 사건"]);
+    expect(heads.map((h) => h.textContent)).toEqual(["종목", "종가", "박스 상단", "박스 하단", "최근 사건"]);
     const hidden = heads.filter((h) => h.className.includes("hidden sm:table-cell")).map((h) => h.textContent);
     expect(hidden).toEqual(["종가", "최근 사건"]);
   });
@@ -120,7 +130,7 @@ describe("PullbackWatchSection (49)", () => {
     mockList(
       [
         item("그대로", { prevGroup: "ready" }),
-        item("옮김", { prevGroup: "ready", stopLoss: { price: 9000, vsA: -18.2, vsB: null, wide: true, bHidden: true } }),
+        item("옮김", { prevGroup: "ready", boxLow: 9000, stopLoss: { price: 9000, vsBox: -18.2, vsB: null, wide: true, bHidden: true } }),
         item("하락", { prevGroup: "caution", tags: ["falling"] }),
         item("신규", { prevGroup: null, tags: ["stale_capture"] }),
       ],
@@ -154,5 +164,68 @@ describe("PullbackWatchSection (49)", () => {
     expect(screen.getByText("빠진주의").parentElement?.textContent).toContain("포착 30거래일 지남 · 직전 주의");
     // 묶음이 같으면 표시 없음
     expect(within(screen.getByRole("table", { name: "재돌파 대기 — 대기" })).queryByText(/직전 대기 · 이번 주의|이번에 목록에 추가/)).toBeNull();
+  });
+
+  it("박스가 없으면 두 칸 모두 '박스 형성 중', 칸 수는 그대로 (55)", async () => {
+    mockList([item("형성중", forming)]);
+    render(<PullbackWatchSection />);
+    fireEvent.click(await screen.findByRole("button", { name: /주의 1건/ }));
+    const table = screen.getByRole("table", { name: "재돌파 대기 — 주의" });
+    const cells = within(table).getAllByRole("row")[1].querySelectorAll("td");
+    expect(cells).toHaveLength(5);
+    expect([cells[2].textContent, cells[3].textContent]).toEqual(["박스 형성 중", "박스 형성 중"]);
+    fireEvent.click(within(table).getByRole("button", { name: /형성중/ }));
+    expect(screen.getByText("고점 돌파가 · 종가 대비").nextElementSibling?.textContent).toBe("11,000원 (+4.8%)");
+  });
+
+  it("사건 이름: rebreak 는 고점 재돌파, box_break 는 박스 상단 돌파. 설명에 종가 근사 문장 (55)", async () => {
+    mockList([item("가", { latestEvent: { type: "rebreak", date: "20261204" } }), item("나", { ...pctAt(2), latestEvent: { type: "box_break", date: "20261204" } })]);
+    render(<PullbackWatchSection />);
+    const ready = await screen.findByRole("table", { name: "재돌파 대기 — 대기" });
+    expect(within(ready).getByText("12/04 고점 재돌파")).toBeTruthy();
+    expect(within(ready).getByText("12/04 박스 상단 돌파")).toBeTruthy();
+    expect(screen.getByText(/박스는 종가로 근사한 추정값이며/)).toBeTruthy();
+  });
+
+  it("박스 보류·조회 실패는 형성 중과 다른 문구, boxError 면 안내를 보인다(55 리뷰)", async () => {
+    mockList(
+      [item("보류", { ...forming, boxStatus: "incomplete", boxDays: 4 }), item("실패", { ...forming, boxStatus: "unavailable", boxDays: 0 })],
+      null,
+      { boxError: "closes_query_failed timeout" }
+    );
+    render(<PullbackWatchSection />);
+    expect(await screen.findByText(/박스를 계산할 자료를 불러오지 못해/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /주의 2건/ }));
+    const table = screen.getByRole("table", { name: "재돌파 대기 — 주의" });
+    expect(within(table).getAllByText("종가 누락·불일치로 보류")).toHaveLength(2);
+    expect(within(table).getAllByText("박스 조회 실패")).toHaveLength(2);
+    expect(within(table).getByText(/판정을 보류했습니다/)).toBeTruthy();
+    expect(within(table).queryByText(/박스 형성 중입니다/)).toBeNull();
+  });
+
+  it("고점 갱신으로 목록에서 빠진 종목의 그날 돌파와 재처리 사건을 따로 보인다(55)", async () => {
+    mockList([], null, {
+      breakouts: [
+        { symbol: "000001", name: "갱신종목", type: "rebreak", date: "20261204", rallyId: "A", close: 1105, price: 1090, state: "rally", recovered: false },
+        { symbol: "000002", name: "재처리종목", type: "box_break", date: "20261203", rallyId: "B", close: 990, price: 980, state: "pullback", recovered: true },
+      ],
+    });
+    render(<PullbackWatchSection />);
+    const section = await screen.findByRole("region", { name: "12/04 실행에서 기록한 돌파" });
+    expect(within(section).getByText("갱신종목").parentElement?.textContent).toContain("12/04 고점 재돌파 · 종가 1,105원 · 기준 1,090원 · 지금 상승");
+    expect(within(section).getByText("재처리종목").parentElement?.textContent).toContain("12/03 박스 상단 돌파 · 종가 990원 · 기준 980원 · 지금 눌림 · 재처리");
+    expect(screen.getByText("이 기준일에는 눌림 구간에 있는 종목이 없습니다.")).toBeTruthy();
+  });
+
+  it("오늘 박스 돌파 종목은 대기에서 빠져 주의 맨 앞에, 칸 추가 없이 박스 상단 칸에 '오늘 박스 돌파'로 보인다(57)", async () => {
+    mockList([item("가까움", pctAt(1)), item("하락", { tags: ["falling"] }), item("돌파", { boxHigh: 10400, boxBreakToday: true })]);
+    render(<PullbackWatchSection />);
+    const ready = await screen.findByRole("table", { name: "재돌파 대기 — 대기" });
+    expect(names(ready)).toEqual(["가까움"]);
+    fireEvent.click(screen.getByRole("button", { name: /주의 2건/ }));
+    const caution = screen.getByRole("table", { name: "재돌파 대기 — 주의" });
+    expect(names(caution)).toEqual(["돌파", "하락"]);
+    expect(within(caution).getByText("오늘 박스 돌파")).toBeTruthy();
+    expect(within(caution).getAllByRole("columnheader").length).toBe(within(ready).getAllByRole("columnheader").length);
   });
 });

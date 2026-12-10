@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atrBefore, detectRallyEndingAt, nextFibLevel, simulateWatch, splitWatchGroups, stopLossNote, triggerPrices, watchGroup, watchTags, type Bar } from "./pullback";
+import { atrBefore, closesByDate, detectRallyEndingAt, firstBoxBreak, nextFibLevel, pickLatestEvent, priceBox, simulateWatch, splitWatchGroups, stopLossNote, triggerPrices, watchGroup, watchTags, type Bar } from "./pullback";
 
 // SFA반도체(036540) 확정 일봉(수정주가) 2026-09-01~11-20, 2026-11-23 KIS 조회값을 고정했다.
 // 코드 동작 확인용이다. 이 결과에 맞춰 기준값을 바꾸지 않는다(36).
@@ -298,13 +298,13 @@ describe("눌림 감시 — 상태와 사건", () => {
 });
 
 describe("눌림 감시 — 트리거 가격(37)", () => {
-  it("반등 확인가 = 눌림 최저가 + 1 ATR20, 재돌파가 = 눌림 최고가, % 는 오늘 종가 대비", () => {
+  it("반등 확인가 = 눌림 최저가 + 1 ATR20, 고점 돌파가(peakBreak) = 눌림 최고가, % 는 오늘 종가 대비", () => {
     // SFA 11/23 형태: 눌림 최저가 7,700, 최고가 9,430, ATR 864, 종가 8,950
     const t = triggerPrices({ pullbackLow: 7700, pullbackHigh: 9430, close: 8950 }, 864)!;
     expect(t.rebound).toBe(8564);
-    expect(t.rebreak).toBe(9430);
+    expect(t.peakBreak).toBe(9430);
     expect(t.reboundPct).toBeCloseTo((8564 / 8950 - 1) * 100, 9);
-    expect(t.rebreakPct).toBeCloseTo((9430 / 8950 - 1) * 100, 9);
+    expect(t.peakBreakPct).toBeCloseTo((9430 / 8950 - 1) * 100, 9);
   });
 
   it("고점 당일처럼 눌림 구간이 없으면 없다", () => {
@@ -312,26 +312,129 @@ describe("눌림 감시 — 트리거 가격(37)", () => {
   });
 });
 
-describe("stopLossNote (48)", () => {
-  it("손절가는 눌림 최저가, A·B 대비 %", () => {
-    const s = stopLossNote(950, { rebound: 1000, rebreak: 1000 * (950 / 900) });
+describe("stopLossNote (48 → 55 박스 기준)", () => {
+  const box = (low: number, high = 1000) => ({ high, low });
+  it("손절가는 박스 하단, 폭은 박스 상단 대비, B 대비 % 도 박스 하단 기준", () => {
+    const s = stopLossNote(box(950), { rebound: 1000, peakBreak: 1200 });
     expect(s!.price).toBe(950);
-    expect(s!.vsA).toBeCloseTo(-10, 6);
+    expect(s!.vsBox).toBeCloseTo(-5, 6);
     expect(s!.vsB).toBeCloseTo(-5, 6);
   });
-  it("A 대비 −10% 는 손절 폭 큼이 아니고, 그보다 멀면 큼", () => {
-    expect(stopLossNote(900, { rebound: 950, rebreak: 1000 })!.wide).toBe(false);
-    expect(stopLossNote(899, { rebound: 950, rebreak: 1000 })!.wide).toBe(true);
+  it("박스 상단 대비 −10% 는 손절 폭 큼이 아니고, 그보다 멀면 큼(고점 돌파가와 무관)", () => {
+    expect(stopLossNote(box(900), { rebound: 950, peakBreak: 2000 })!.wide).toBe(false);
+    expect(stopLossNote(box(899), { rebound: 950, peakBreak: 1000 })!.wide).toBe(true);
   });
-  it("B ≥ A 면 B 를 숨기고 B 대비 % 도 없다", () => {
-    const eq = stopLossNote(900, { rebound: 1000, rebreak: 1000 });
+  it("B ≥ 고점 돌파가면 B 를 숨기고 B 대비 % 도 없다", () => {
+    const eq = stopLossNote(box(900), { rebound: 1000, peakBreak: 1000 });
     expect(eq!.bHidden).toBe(true);
     expect(eq!.vsB).toBeNull();
-    expect(stopLossNote(900, { rebound: 999, rebreak: 1000 })!.bHidden).toBe(false);
+    expect(stopLossNote(box(900), { rebound: 999, peakBreak: 1000 })!.bHidden).toBe(false);
   });
-  it("눌림 최저가나 트리거가 없으면 null", () => {
-    expect(stopLossNote(null, { rebound: 1, rebreak: 2 })).toBeNull();
-    expect(stopLossNote(900, null)).toBeNull();
+  it("박스가 없으면 null, 트리거가 없으면 B 만 숨긴다", () => {
+    expect(stopLossNote({ high: null, low: null }, { rebound: 1, peakBreak: 2 })).toBeNull();
+    expect(stopLossNote(box(900), null)).toMatchObject({ price: 900, bHidden: true, vsB: null });
+  });
+});
+
+describe("종가 박스 (55)", () => {
+  // 고점일 P 다음부터 거래일 6개. 박스는 P+2 부터
+  const cal = ["20261126", "20261127", "20261130", "20261201", "20261202", "20261203", "20261204", "20261207"];
+  const c = (date: string, close: number) => ({ date, close });
+
+  it("휴림로봇 형태: 고점 다음날 장중 고가가 높아도 박스는 P+2 부터의 종가로 잡는다", () => {
+    // 형태를 본뜬 값. 고점 11-26, 11-27 장중 고가로 눌림 최고가(옛 A)가 고점 근처에 붙고, 이후 종가는 그보다 한참 아래에서 오간다
+    const closes = [c("20261126", 7700), c("20261127", 7250), c("20261130", 7360), c("20261201", 7230), c("20261202", 6990), c("20261203", 7230), c("20261204", 6690), c("20261207", 7300)];
+    const b = priceBox(closes, cal, "20261126", "20261207");
+    expect(b).toEqual({ status: "ok", high: 7360, low: 6690, days: 6 });
+    // 옛 기준(A 7,800·눌림 최저가 6,550)이면 −16.0% 로 손절 폭 큼, 박스 기준은 −9.1% 로 아니다
+    const s = stopLossNote(b, { rebound: 6838.25, peakBreak: 7800 })!;
+    expect(s.vsBox).toBeCloseTo((6690 / 7360 - 1) * 100, 9);
+    expect(s.wide).toBe(false);
+    expect(watchGroup([], s)).toBe("ready");
+  });
+
+  it("3거래일 경계: P+2·P+3 두 날이면 형성 중, P+4 까지 세 날이면 있음", () => {
+    const closes = [c("20261130", 100), c("20261201", 90), c("20261202", 95)];
+    expect(priceBox(closes, cal, "20261126", "20261201")).toEqual({ status: "forming", high: null, low: null, days: 2 });
+    expect(priceBox(closes, cal, "20261126", "20261202")).toEqual({ status: "ok", high: 100, low: 90, days: 3 });
+  });
+
+  it("박스 없음: 고점 당일·다음날뿐이면 형성 중, 고점일·기준일이 달력에 없으면 unavailable", () => {
+    expect(priceBox([c("20261126", 100), c("20261127", 99)], cal, "20261126", "20261127")).toEqual({ status: "forming", high: null, low: null, days: 0 });
+    expect(priceBox([c("20261130", 1), c("20261201", 1), c("20261202", 1)], cal, "20261120", "20261202").status).toBe("unavailable");
+    expect(priceBox([c("20261130", 1), c("20261201", 1), c("20261202", 1)], [], "20261126", "20261202").status).toBe("unavailable");
+    expect(watchGroup([], stopLossNote({ high: null, low: null }, null))).toBe("caution");
+  });
+
+  it("달력상 구간 거래일에 저장 종가가 빠지면 incomplete(보류) — 형성 중과 구분한다", () => {
+    const closes = [c("20261130", 100), c("20261202", 95), c("20261203", 96)]; // 12-01 저장 없음
+    expect(priceBox(closes, cal, "20261126", "20261203")).toEqual({ status: "incomplete", high: null, low: null, days: 3 });
+    // 3거래일 미만 구간에서 빠지면 아직 형성 중
+    expect(priceBox([c("20261130", 100)], cal, "20261126", "20261201").status).toBe("forming");
+  });
+
+  it("같은 날 발굴일별 종가가 서로 다르면 그날은 빼고 conflicts 로 돌려준다(늦은 행을 믿지 않는다)", () => {
+    const rows = [
+      { trade_date: "20261201", close: 100 },
+      { trade_date: "20261201", close: 99 },
+      { trade_date: "20261130", close: 98 },
+      { trade_date: "20261130", close: 98 }, // 같은 값 중복은 하나로
+      { trade_date: "20261202", close: 0 }, // 종가 없는 행은 버린다
+    ];
+    expect(closesByDate(rows)).toEqual({ closes: [c("20261130", 98)], conflicts: ["20261201"] });
+    // 뺀 날은 박스 구간에서 누락으로 보인다
+    const { closes } = closesByDate([...rows, { trade_date: "20261202", close: 97 }]);
+    expect(priceBox(closes, cal, "20261126", "20261202").status).toBe("incomplete");
+  });
+
+  describe("box_break 경계 — 박스가 전날까지 있고 종가 > 전날까지 박스 상단", () => {
+    const base = [c("20261130", 100), c("20261201", 90), c("20261202", 95)]; // 12-02 끝에 박스 100/90
+    it("박스가 그날 처음 생기는 날(P+4)은 자기 종가로 돌파하지 않는다", () => {
+      expect(firstBoxBreak([c("20261130", 100), c("20261201", 90), c("20261202", 120)], cal, "20261126", "20261202")).toEqual({ status: "none" });
+    });
+    it("종가가 전날까지 상단과 같으면 아니다", () => {
+      expect(firstBoxBreak([...base, c("20261203", 100)], cal, "20261126", "20261203")).toEqual({ status: "none" });
+    });
+    it("넘으면 break, 기준가는 전날까지 상단", () => {
+      expect(firstBoxBreak([...base, c("20261203", 101)], cal, "20261126", "20261203")).toEqual({ status: "break", date: "20261203", close: 101, boxHigh: 100 });
+    });
+    it("같은 구간에서는 첫 돌파만 — 다음 날 또 넘어도 첫날을 돌려준다", () => {
+      const r = firstBoxBreak([...base, c("20261203", 101), c("20261204", 105)], cal, "20261126", "20261204");
+      expect(r).toMatchObject({ status: "break", date: "20261203" });
+    });
+    it("upTo 이후 종가는 보지 않는다(look-ahead 없음)", () => {
+      expect(firstBoxBreak([...base, c("20261203", 99), c("20261204", 105)], cal, "20261126", "20261203")).toEqual({ status: "none" });
+    });
+    it("구간에 빠진 날이 있으면 그 뒤로는 판정하지 않고 held — 상단 100 인 날이 빠져 99 로 잘못 돌파하지 않는다", () => {
+      const closes = [c("20261201", 90), c("20261202", 95), c("20261203", 96), c("20261204", 99)]; // 11-30(100) 누락
+      expect(firstBoxBreak(closes, cal, "20261126", "20261204")).toEqual({ status: "held", missingDate: "20261130" });
+    });
+    it("돌파가 누락일보다 앞이면 그 돌파는 확정된다", () => {
+      const closes = [...base, c("20261203", 101), c("20261207", 90)]; // 12-04 누락
+      expect(firstBoxBreak(closes, cal, "20261126", "20261207")).toMatchObject({ status: "break", date: "20261203" });
+    });
+    it("달력에 고점일·기준일이 없으면 unavailable", () => {
+      expect(firstBoxBreak(base, cal, "20261120", "20261203")).toEqual({ status: "unavailable" });
+      expect(firstBoxBreak(base, cal, "20261126", "20261208")).toEqual({ status: "unavailable" });
+    });
+  });
+});
+
+describe("pickLatestEvent (55 리뷰)", () => {
+  const ev = (type: string, date: string, rally_id = "B") => ({ type, date, rally_id });
+  it("같은 날 사건이 여럿이면 우선순위(rebreak > box_break > rebound > 깊은 선 > 얕은 선)로 하나, 입력 순서와 무관", () => {
+    const list = [ev("level_touch_23.6", "20261204"), ev("box_break", "20261204"), ev("rebound", "20261204"), ev("rebreak", "20261204"), ev("level_touch_38.2", "20261203")];
+    for (const order of [list, [...list].reverse()]) {
+      expect(pickLatestEvent(order, { rallyId: "B", peakDate: "20261120" })).toEqual({ type: "rebreak", date: "20261204" });
+    }
+    expect(pickLatestEvent([ev("level_touch_23.6", "20261204"), ev("level_touch_38.2", "20261204")], { rallyId: "B", peakDate: "20261120" })?.type).toBe("level_touch_38.2");
+  });
+  it("고점 갱신일에 갱신 전 구간(A)에 붙은 rebreak·box_break 도 지금 구간(B)의 최근 사건으로 보인다", () => {
+    const list = [ev("level_touch_23.6", "20261127", "A"), ev("box_break", "20261201", "A"), ev("rebreak", "20261201", "A"), ev("level_touch_23.6", "20261203", "B")];
+    expect(pickLatestEvent(list, { rallyId: "B", peakDate: "20261201" })).toEqual({ type: "level_touch_23.6", date: "20261203" });
+    expect(pickLatestEvent(list.slice(0, 3), { rallyId: "B", peakDate: "20261201" })).toEqual({ type: "rebreak", date: "20261201" });
+    // 지금 구간 고점일 이전의 다른 구간 사건은 보지 않는다
+    expect(pickLatestEvent([ev("level_touch_23.6", "20261127", "A")], { rallyId: "B", peakDate: "20261201" })).toBeNull();
   });
 });
 
@@ -359,37 +462,42 @@ describe("watchTags (48)", () => {
   });
 });
 
-describe("splitWatchGroups (49)", () => {
+describe("splitWatchGroups (49 → 55)", () => {
+  // close 100 기준 boxHigh 로 박스 상단까지 % 를 정한다. boxHigh null = 박스 없음(stopLoss 도 null)
   const it_ = (name: string, tags: any[], wide: boolean, pct: number | null) => ({
     name,
     tags,
-    stopLoss: { wide },
-    triggers: pct === null ? null : { rebreakPct: pct },
+    stopLoss: pct === null ? null : { wide },
+    boxHigh: pct === null ? null : 100 + pct,
+    close: 100,
   });
-  it("꼬리표 없음·손절 폭 큼 아님만 대기, 재돌파가까지 % 작은 순(없으면 끝)", () => {
+  it("박스 있음·꼬리표 없음·손절 폭 큼 아님만 대기, 박스 상단까지 % 작은 순. 박스 없으면 주의", () => {
     const { ready, caution } = splitWatchGroups([it_("c", [], false, 5), it_("a", [], false, 1), it_("n", [], false, null), it_("w", [], true, 0)]);
-    expect(ready.map((x) => x.name)).toEqual(["a", "c", "n"]);
-    expect(caution.map((x) => x.name)).toEqual(["w"]);
+    expect(ready.map((x) => x.name)).toEqual(["a", "c"]);
+    expect(caution.map((x) => x.name)).toEqual(["w", "n"]);
   });
-  it("주의는 하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼, 같으면 % 작은 순", () => {
+  it("주의는 하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼 > 박스 형성 중, 같으면 % 작은 순", () => {
     const { caution } = splitWatchGroups([
+      it_("forming", [], false, null),
       it_("wide", [], true, 1),
       it_("stale", ["stale_capture"], false, 1),
       it_("side2", ["long_sideways"], false, 9),
       it_("side1", ["long_sideways", "stale_capture"], true, 2),
       it_("fall", ["stale_capture", "falling"], false, 50),
     ]);
-    expect(caution.map((x) => x.name)).toEqual(["fall", "side1", "side2", "stale", "wide"]);
+    expect(caution.map((x) => x.name)).toEqual(["fall", "side1", "side2", "stale", "wide", "forming"]);
   });
-  it("watchGroup: 손절 정보가 없으면 꼬리표로만 정한다", () => {
-    expect(watchGroup([], null)).toBe("ready");
-    expect(watchGroup(["falling"], null)).toBe("caution");
+  it("watchGroup: 박스가 없으면(손절 정보 없음) 꼬리표가 없어도 주의", () => {
+    expect(watchGroup([], null)).toBe("caution");
+    expect(watchGroup([], { wide: false })).toBe("ready");
+    expect(watchGroup(["falling"], { wide: false })).toBe("caution");
+    expect(watchGroup([], { wide: false }, true)).toBe("caution"); // 오늘 박스 돌파는 대기가 아니다(57)
   });
 });
 
 describe("splitWatchGroups 전날 대비 (50)", () => {
   it("주의 묶음에서는 전날 대기였던 종목이 꼬리표 순서보다 먼저", () => {
-    const x = (name: string, tags: any[], prevGroup: any) => ({ name, tags, stopLoss: { wide: false }, triggers: { rebreakPct: 1 }, prevGroup });
+    const x = (name: string, tags: any[], prevGroup: any) => ({ name, tags, stopLoss: { wide: false }, boxHigh: 101, close: 100, prevGroup });
     const { caution } = splitWatchGroups([x("fall", ["falling"], "caution"), x("moved", ["stale_capture"], "ready"), x("new", ["falling"], null)]);
     expect(caution.map((i) => i.name)).toEqual(["moved", "fall", "new"]);
   });

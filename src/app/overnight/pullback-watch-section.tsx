@@ -3,13 +3,14 @@
 import { Fragment, useEffect, useState } from "react";
 import { SignedValues } from "./signed-values";
 import { CalendarDays, ListRestart } from "lucide-react";
-import type { PullbackWatchItem as WatchItem, PullbackWatchChange as WatchChange } from "@/server/screening/pullback-run";
-import { nextFibLevel, splitWatchGroups, WATCH_NOTE, PULLBACK_CRITERIA, type WatchTag } from "@/lib/screening/pullback";
+import type { PullbackWatchItem as WatchItem, PullbackWatchChange as WatchChange, PullbackBreakout as Breakout } from "@/server/screening/pullback-run";
+import { nextFibLevel, splitWatchGroups, WATCH_NOTE, PULLBACK_CRITERIA, PRICE_BOX, type WatchTag } from "@/lib/screening/pullback";
 
 // 재돌파 대기(2026-11-23, 36). 오버나이트 분류와 별개다 — 최근 30거래일 포착 종목 중 눌림 구간에 있는 종목.
 // 저장된 스냅샷만 읽는다(15:41 저장 실행 뒤 이어 돈 결과, 41). 판정·권유가 아니라 관찰 목록이다.
 // 49: 기본 칸을 줄이고 나머지는 줄을 눌러 펼친다. 꼬리표·손절 폭 큼이 있으면 "주의" 묶음(기본 접힘)으로 보낸다.
 // 직전 저장일의 분류와 현재 주의 사유는 서로 다른 시점의 정보다.
+// 55: 기준가 칸은 종가 박스(고점 +2 거래일부터 저장 종가의 최고·최저)로 바꿨다. 옛 A(눌림 최고가)는 "고점 돌파가"로 펼침에만 둔다.
 
 const CLASS_LABEL: Record<string, string> = { normal: "정석", aggressive: "공격형", exclude: "제외", excludedNotice: "분석 보류" };
 const STATE_LABEL: Record<string, string> = { rally: "상승", pullback: "눌림", deep: "깊음", broken: "이탈", expired: "만료" };
@@ -21,10 +22,14 @@ const EVENT_LABEL: Record<string, string> = {
   "level_touch_61.8": "61.8% 선 닿음",
   "level_touch_78.6": "78.6% 선 닿음",
   rebound: "반등(B)",
-  rebreak: "재돌파(A)",
+  rebreak: "고점 재돌파",
+  box_break: "박스 상단 돌파",
   broken: "이탈",
   expired: "만료",
 };
+
+// 박스가 없을 때 두 칸과 주의 사유에 쓰는 이름(55). 형성 중만 정상적인 부족이고 나머지는 판정 보류다
+const BOX_LABEL: Record<string, string> = { forming: "박스 형성 중", incomplete: "종가 누락·불일치로 보류", unavailable: "박스 조회 실패" };
 
 const DROP_REASON: Record<string, string> = { rally: "상승 구간 복귀", broken: "이탈", expired: "만료", out_of_window: "포착 30거래일 지남" };
 
@@ -32,12 +37,23 @@ const DROP_REASON: Record<string, string> = { rally: "상승 구간 복귀", bro
 function cautionReasons(it: WatchItem): string[] {
   const byTag: Record<WatchTag, string> = {
     falling: `저장일 종가가 ${WATCH_NOTE.fallingSavedDays}회 연속 하락했습니다. 다음 종가가 이번 종가 ${won(it.close)} 이상이면 연속 하락이 멈춥니다.`,
-    long_sideways: `고점을 기록한 뒤 ${it.peakDays ?? WATCH_NOTE.longSidewaysDays}거래일${it.peakDays == null ? " 이상" : ""} 지났습니다. 다음 종가가 재돌파 기준가를 넘는지 확인하세요.`,
+    long_sideways: `고점을 기록한 뒤 ${it.peakDays ?? WATCH_NOTE.longSidewaysDays}거래일${it.peakDays == null ? " 이상" : ""} 지났습니다. 다음 종가가 박스 상단을 넘는지 확인하세요.`,
     stale_capture: `마지막 선별 포착 후 ${it.captureDays ?? WATCH_NOTE.staleCaptureDays}거래일${it.captureDays == null ? " 이상" : ""} 지났습니다. 최근 선별 결과에 다시 등장하는지 확인하세요.`,
   };
   const reasons = it.tags.map((tag) => byTag[tag]);
+  // 57: 박스는 전날까지라 오늘 종가가 상단을 넘을 수 있다 — 대기에서 빼고 맨 앞 사유로 보인다
+  if (it.boxBreakToday && it.boxHigh != null) reasons.unshift(`오늘 종가가 전날까지 박스 상단 ${won(it.boxHigh)}을 넘었습니다. 다음 거래일 종가가 박스 상단 위에 머무는지 확인하세요.`);
   if (it.stopLoss?.wide) {
-    reasons.push(`재돌파 기준가에서 눌림 최저가까지 ${pct(it.stopLoss.vsA)}입니다. 다음 거래일 저가가 기존 저점 ${won(it.stopLoss.price)} 아래로 내려가는지 확인하세요.`);
+    reasons.push(`박스 상단에서 하단까지 ${pct(it.stopLoss.vsBox)}입니다. 다음 거래일 종가가 박스 하단 ${won(it.stopLoss.price)} 아래로 내려가는지 확인하세요.`);
+  }
+  if (!it.stopLoss) {
+    reasons.push(
+      it.boxStatus === "forming"
+        ? `박스 형성 중입니다. 고점 이틀 뒤부터 저장된 종가가 ${it.boxDays}거래일이고, ${PRICE_BOX.minDays}거래일이 되면 박스 상단·하단을 표시합니다.`
+        : it.boxStatus === "incomplete"
+          ? "박스 구간에 저장 종가가 빠졌거나 같은 날 종가가 서로 달라 박스 판정을 보류했습니다. 궤적 저장 상태를 확인하세요."
+          : "박스를 계산할 자료(달력·상승 구간·종가)를 불러오지 못했습니다."
+    );
   }
   return reasons;
 }
@@ -46,7 +62,7 @@ const mmdd = (d: string | null) => (d ? `${d.slice(4, 6)}/${d.slice(6, 8)}` : "�
 const won = (v: number | null | undefined) => (v == null ? "—" : `${Math.round(v).toLocaleString()}원`);
 const pct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
 const sub = "text-xs font-normal text-slate-500 dark:text-zinc-400";
-// 모바일 폭에서는 종목·재돌파가·손절가 3칸만 보인다
+// 모바일 폭에서는 종목·박스 상단·박스 하단 3칸만 보인다
 const wideOnly = "hidden sm:table-cell";
 
 function Detail({ it }: { it: WatchItem }) {
@@ -63,7 +79,8 @@ function Detail({ it }: { it: WatchItem }) {
     ["평소 변동폭 대비 상승폭", `ATR ${it.atrMultiple.toFixed(1)}배`],
     ["상승분을 되돌린 비율", it.depth == null ? "—" : `${(it.depth * 100).toFixed(1)}%`],
     ["다음 되돌림선", next ? `${next.level}% · ${won(next.price)}` : "—"],
-    ["반등 확인가(B) · 종가 대비", it.triggers && !it.stopLoss?.bHidden ? `${won(it.triggers.rebound)} (${pct(it.triggers.reboundPct)})` : "—"],
+    ["고점 돌파가 · 종가 대비", it.triggers ? `${won(it.triggers.peakBreak)} (${pct(it.triggers.peakBreakPct)})` : won(it.peakBreak)],
+    ["반등 확인가(B) · 종가 대비", it.triggers && !(it.stopLoss?.bHidden ?? it.triggers.rebound >= it.triggers.peakBreak) ? `${won(it.triggers.rebound)} (${pct(it.triggers.reboundPct)})` : "—"],
     ["반등 확인가 대비 손절 폭", it.stopLoss?.vsB == null ? "—" : pct(it.stopLoss.vsB)],
     ["최근 사건", eventLabel(it)],
   ];
@@ -114,8 +131,8 @@ function WatchTable({ items, group }: { items: WatchItem[]; group: "ready" | "ca
           <tr className="bg-slate-50 text-xs text-slate-500 dark:bg-zinc-800/60 dark:text-zinc-400 text-left">
             <th scope="col" className="w-[34%] px-1 py-2.5 sm:px-2 text-left font-medium sm:w-[24%]">종목</th>
             <th scope="col" className={`w-[16%] px-1 py-2.5 sm:px-2 font-medium text-right ${wideOnly}`}>종가</th>
-            <th scope="col" className="w-[33%] px-1 py-2.5 sm:px-2 font-medium text-right sm:w-[18%]">재돌파 기준가</th>
-            <th scope="col" className="w-[33%] px-1 py-2.5 sm:px-2 font-medium text-right sm:w-[18%]">눌림 최저가</th>
+            <th scope="col" className="w-[33%] px-1 py-2.5 sm:px-2 font-medium text-right sm:w-[18%]">박스 상단</th>
+            <th scope="col" className="w-[33%] px-1 py-2.5 sm:px-2 font-medium text-right sm:w-[18%]">박스 하단</th>
             <th scope="col" className={`px-1 py-2.5 sm:px-2 text-left font-medium ${wideOnly}`}>최근 사건</th>
           </tr>
         </thead>
@@ -146,22 +163,26 @@ function WatchTable({ items, group }: { items: WatchItem[]; group: "ready" | "ca
                   </td>
                   <td className={`px-1 py-3 sm:px-2 text-right ${wideOnly}`}>{won(it.close)}</td>
                   <td className="px-1 py-3 sm:px-2 text-right align-top">
-                    {it.triggers ? (
+                    {it.stopLoss && it.boxHigh != null ? (
                       <>
-                        <strong className="whitespace-nowrap">{won(it.triggers.rebreak)}</strong>
-                        <span className={`block ${sub}`}>종가 대비 <SignedValues>{pct(it.triggers.rebreakPct)}</SignedValues></span>
+                        <strong className="whitespace-nowrap">{won(it.boxHigh)}</strong>
+                        {it.boxBreakToday ? (
+                          <span className={`block ${sub}`}>오늘 박스 돌파</span>
+                        ) : (
+                          <span className={`block ${sub}`}>종가 대비 <SignedValues>{pct((it.boxHigh / it.close - 1) * 100)}</SignedValues></span>
+                        )}
                       </>
                     ) : (
-                      won(it.pullbackHigh)
+                      <span className={sub}>{BOX_LABEL[it.boxStatus] ?? BOX_LABEL.unavailable}</span>
                     )}
                   </td>
                   <td className="px-1 py-3 sm:px-2 text-right align-top">
                     {it.stopLoss ? (
                       <>
-                        <span className="whitespace-nowrap">{won(it.stopLoss.price)}</span> <span className={`block ${sub}`}>기준가 대비 <SignedValues>{pct(it.stopLoss.vsA)}</SignedValues></span>
+                        <span className="whitespace-nowrap">{won(it.stopLoss.price)}</span> <span className={`block ${sub}`}>상단 대비 <SignedValues>{pct(it.stopLoss.vsBox)}</SignedValues></span>
                       </>
                     ) : (
-                      won(it.pullbackLow)
+                      <span className={sub}>{BOX_LABEL[it.boxStatus] ?? BOX_LABEL.unavailable}</span>
                     )}
                   </td>
                   <td className={`px-1 py-3 sm:px-2 ${wideOnly}`}>
@@ -202,7 +223,15 @@ function WatchTable({ items, group }: { items: WatchItem[]; group: "ready" | "ca
 }
 
 export function PullbackWatchSection() {
-  const [data, setData] = useState<{ date: string | null; items: WatchItem[]; change?: WatchChange | null; unavailable?: string } | null>(
+  const [data, setData] = useState<{
+    date: string | null;
+    items: WatchItem[];
+    change?: WatchChange | null;
+    unavailable?: string;
+    boxError?: string;
+    breakouts?: Breakout[];
+    breakoutsError?: string;
+  } | null>(
     null
   );
   const [failed, setFailed] = useState(false);
@@ -229,7 +258,7 @@ export function PullbackWatchSection() {
       </div>
       <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
         최근 30거래일에 포착된 종목 중, 한 차례 상승한 뒤 가격이 되밀린 종목을 모았습니다.
-        다음 거래일 종가가 표의 재돌파 기준가(조정 구간의 최고가)를 넘는지 관찰합니다.
+        다음 거래일 종가가 표의 박스 상단(고점 이틀 뒤부터 기록된 종가의 최고값)을 넘는지 관찰합니다.
       </p>
       <div className="mt-5">
         {failed ? (
@@ -242,8 +271,13 @@ export function PullbackWatchSection() {
           <p className="text-xs text-slate-500 dark:text-zinc-400">{data.date ? "이 기준일에는 눌림 구간에 있는 종목이 없습니다." : "아직 저장된 관찰 기록이 없습니다."}</p>
         ) : (
           <>
+            {data.boxError && (
+              <p role="status" className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                박스를 계산할 자료를 불러오지 못해 모든 종목을 주의로 표시했습니다. 직전 저장일 대비 변화도 이번에는 비교하지 않습니다.
+              </p>
+            )}
             <h3 className="text-base font-bold">대기 {groups!.ready.length}건</h3>
-            <p className={`mb-3 mt-1 ${sub}`}>주의 조건이 없는 종목입니다. 종가에서 재돌파 기준가까지 가까운 순서입니다.</p>
+            <p className={`mb-3 mt-1 ${sub}`}>박스가 만들어졌고 주의 조건이 없는 종목입니다. 종가에서 박스 상단까지 가까운 순서입니다.</p>
             {groups!.ready.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-zinc-400">대기 그룹에 해당하는 종목이 없습니다.</p>
             ) : (
@@ -275,6 +309,28 @@ export function PullbackWatchSection() {
           </>
         )}
       </div>
+      {data && !data.unavailable && (data.breakouts?.length || data.breakoutsError) ? (
+        // 고점을 갱신한 종목은 상승 상태라 위 목록에서 빠진다 — 그날 돌파 사건은 여기서 본다(55)
+        <section className="mt-5 border-t border-slate-200 pt-4 dark:border-zinc-800" aria-labelledby="watch-breakouts">
+          <h3 id="watch-breakouts" className="text-sm font-bold">{mmdd(data.date)} 실행에서 기록한 돌파</h3>
+          {data.breakoutsError ? (
+            <p className={`mt-1 ${sub}`}>돌파 사건을 불러오지 못했습니다</p>
+          ) : (
+            <ul className="mt-2 grid gap-x-5 sm:grid-cols-2">
+              {data.breakouts!.map((b) => (
+                <li key={`${b.symbol}-${b.rallyId}-${b.type}`} className="flex flex-wrap items-baseline justify-between gap-x-2 border-b border-slate-100 py-2 text-sm dark:border-zinc-800">
+                  <span className="font-medium">{b.name ?? b.symbol}</span>
+                  <span className={sub}>
+                    {mmdd(b.date)} {EVENT_LABEL[b.type]} · 종가 {won(b.close)} · 기준 {won(b.price)}
+                    {b.state ? ` · 지금 ${STATE_LABEL[b.state] ?? b.state}` : ""}
+                    {b.recovered ? " · 재처리" : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      ) : null}
       {groups && change && (
         <section className="mt-5 border-t border-slate-200 pt-4 dark:border-zinc-800" aria-labelledby="watch-change">
           <h3 id="watch-change" className="text-sm font-bold">{mmdd(change.prevDate)} 저장분 이후 변화</h3>
@@ -306,8 +362,8 @@ export function PullbackWatchSection() {
       <details className="mt-5 border-t border-slate-200 pt-3 dark:border-zinc-800">
         <summary className="cursor-pointer py-1 text-sm font-semibold text-indigo-700 dark:text-indigo-300">가격과 주의 표시 읽는 법</summary>
         <dl className="mt-3 grid gap-4 text-sm leading-relaxed text-slate-600 dark:text-zinc-300 sm:grid-cols-2">
-          <div><dt className="font-bold">재돌파 기준가(A)와 눌림 최저가</dt><dd>조정 구간의 최고가가 재돌파 기준가입니다. 최저가는 손절 폭을 비교하는 참고 가격입니다. 최저가가 기준가보다 {Math.abs(WATCH_NOTE.wideStopPct)}% 넘게 낮으면 주의 사유로 표시합니다.</dd></div>
-          <div><dt className="font-bold">반등 확인가(B)</dt><dd>눌림 최저가에 20봉 평균 변동폭(ATR) 하나를 더한 가격입니다. 종가가 이 가격 이상이고 거래량이 눌림 평균의 {PULLBACK_CRITERIA.reboundVolumeMultiple}배 이상일 때 반등으로 기록합니다. B가 A 이상이면 별도로 표시하지 않습니다.</dd></div>
+          <div><dt className="font-bold">박스 상단과 하단</dt><dd>고점 이틀 뒤 거래일부터 기준일 전날까지 저장된 종가의 최고값과 최저값입니다. 기준일 종가는 박스에 넣지 않고 상단과 비교만 하며, 상단을 넘으면 오늘 박스 돌파로 대기에서 빼 주의 맨 앞에 표시합니다. 박스는 종가로 근사한 추정값이며 장중 고가·저가는 반영하지 않습니다. 종가가 {PRICE_BOX.minDays}거래일 미만이면 박스 형성 중으로 표시하고 주의로 분류합니다. 하단은 손절 폭을 비교하는 참고 가격이며, 상단보다 {Math.abs(WATCH_NOTE.wideStopPct)}% 넘게 낮으면 주의 사유로 표시합니다. 펼치면 고점 다음날부터의 장중 최고가인 고점 돌파가도 볼 수 있습니다.</dd></div>
+          <div><dt className="font-bold">반등 확인가(B)</dt><dd>눌림 최저가에 20봉 평균 변동폭(ATR) 하나를 더한 가격입니다. 종가가 이 가격 이상이고 거래량이 눌림 평균의 {PULLBACK_CRITERIA.reboundVolumeMultiple}배 이상일 때 반등으로 기록합니다. B가 고점 돌파가 이상이면 별도로 표시하지 않습니다.</dd></div>
           <div><dt className="font-bold">상승폭과 되돌림</dt><dd>상승폭은 상승 시작 전 20봉의 평균 변동폭과 비교합니다. 되돌림은 상승분 중 고점에서 눌림 최저가까지 반납한 비율입니다. 종목명을 펼치면 가격과 저장일별 기록을 볼 수 있습니다.</dd></div>
           <div><dt className="font-bold">주의 조건과 목록 변화</dt><dd>최근 저장일 종가가 {WATCH_NOTE.fallingSavedDays}번 연속 하락하거나, 고점 이후 {WATCH_NOTE.longSidewaysDays}거래일 또는 포착 이후 {WATCH_NOTE.staleCaptureDays}거래일 이상 지나면 표시합니다. 주의 목록은 직전 저장일에 대기였던 종목부터 보여줍니다.</dd></div>
         </dl>

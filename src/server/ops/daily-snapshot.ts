@@ -11,13 +11,15 @@ import { getPullbackWatchList } from "@/server/screening/pullback-run";
 
 export const DAILY_DIR = path.join(process.cwd(), ".work", "daily");
 
-export async function buildDailySnapshot(date: string, source: "save_run" | "script" = "save_run") {
+export async function buildDailySnapshot(date: string, source: "save_run" | "script" = "save_run", pullbackRun?: string) {
   const [check, pullback] = await Promise.all([buildDailyCheck(date), getPullbackWatchList()]);
   return {
     date,
     generatedAt: new Date().toISOString(),
     source,
     dailyCheck: check.body,
+    // 저장 실행이 이어 돈 눌림 감시 결과 한 줄(55) — "partial: box_break_error" 같은 부분 실패를 파일에서도 보이게. 스크립트 경로에는 없다
+    ...(pullbackRun !== undefined ? { pullbackRun } : {}),
     pullback: {
       // 눌림 목록은 최신 저장일 기준만 읽힌다. 저장 실행 직후라면 그날이다
       basis: pullback.date === date ? "same_day" : "latest",
@@ -27,9 +29,9 @@ export async function buildDailySnapshot(date: string, source: "save_run" | "scr
 }
 
 /** 쓰기 실패는 저장 결과에 영향이 없다 — 로그 한 줄을 남기고 끝낸다. */
-export async function writeDailySnapshot(date: string): Promise<string> {
+export async function writeDailySnapshot(date: string, pullbackRun?: string): Promise<string> {
   try {
-    const snap = await buildDailySnapshot(date);
+    const snap = await buildDailySnapshot(date, "save_run", pullbackRun);
     await mkdir(DAILY_DIR, { recursive: true });
     const file = path.join(DAILY_DIR, `${date}.json`);
     await writeFile(file, JSON.stringify(snap, null, 2) + "\n", "utf8");

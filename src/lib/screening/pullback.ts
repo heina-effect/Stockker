@@ -30,6 +30,7 @@ export type PullbackEventType =
   | "level_touch_78.6"
   | "rebound"
   | "rebreak"
+  | "box_break"
   | "broken"
   | "expired";
 
@@ -64,7 +65,7 @@ export interface PullbackEvent {
   close: number;
   depth: number | null;
   atr20: number;
-  price: number | null; // 닿은 선·기준 가격(level_touch 는 선 가격, rebound 는 기준가, rebreak 는 눌림 최고가)
+  price: number | null; // 닿은 선·기준 가격(level_touch 는 선 가격, rebound 는 기준가, rebreak 는 눌림 최고가, box_break 는 전날까지 박스 상단)
 }
 
 export interface WatchSnapshot {
@@ -332,50 +333,171 @@ export function nextFibLevel(snapshot: Pick<WatchSnapshot, "depth" | "fibPrices"
 
 /**
  * 다음 거래일 가격 알림용 트리거 가격(37). 눌림 구간은 오늘 봉까지 — 내일 사건 판정이 쓰는 기준과 같다.
- * 반등 확인가(B) = 눌림 최저가 + reboundAtr × ATR20, 재돌파가(A) = 눌림 최고가. % 는 오늘 종가 대비.
- * 거래량 조건(rebound 는 눌림 평균의 1.5배)은 가격에 담기지 않는다.
+ * 반등 확인가(B) = 눌림 최저가 + reboundAtr × ATR20, 고점 돌파가(peakBreak, 옛 이름 A·재돌파가) = 눌림 최고가. % 는 오늘 종가 대비.
+ * peakBreak 는 rebreak 사건의 기준가와 같다(55에서 이름만 바꿈). 거래량 조건(rebound 는 눌림 평균의 1.5배)은 가격에 담기지 않는다.
  */
 export function triggerPrices(
   s: { pullbackLow: number | null; pullbackHigh: number | null; close: number },
   atr20: number
-): { rebound: number; reboundPct: number; rebreak: number; rebreakPct: number } | null {
+): { rebound: number; reboundPct: number; peakBreak: number; peakBreakPct: number } | null {
   if (s.pullbackLow === null || s.pullbackHigh === null || !(s.close > 0) || !(atr20 > 0)) return null;
   const rebound = s.pullbackLow + C.reboundAtr * atr20;
-  const rebreak = s.pullbackHigh;
+  const peakBreak = s.pullbackHigh;
   return {
     rebound,
     reboundPct: (rebound / s.close - 1) * 100,
-    rebreak,
-    rebreakPct: (rebreak / s.close - 1) * 100,
+    peakBreak,
+    peakBreakPct: (peakBreak / s.close - 1) * 100,
   };
 }
 
 /**
+ * 종가 박스(55). 상승 고점 거래일 +2 거래일부터 기준일까지 stock_trajectory 에 저장된 종가의 최고·최저.
+ * 장중 고가·저가가 아니라 종가로 근사한 추정값이다. 구간이 3거래일 미만이면 박스가 없다(형성 중).
+ * 구간 거래일(trading_calendar) 중 저장 종가가 빠지거나 불일치한 날이 있으면 박스를 내지 않는다(보류, BoxStatus).
+ * 고점 다음날은 뺀다 — 고점 직후 하루의 큰 꼬리가 상단을 정하지 않게 하려는 것이다.
+ */
+export const PRICE_BOX = {
+  startAfterPeakDays: 2,
+  minDays: 3,
+} as const;
+
+export interface DailyClose {
+  date: string; // YYYYMMDD
+  close: number;
+}
+
+/**
+ * 궤적 행 → 거래일별 종가(오름차순). 같은 날 발굴일별 행의 종가가 서로 다르면 그날은 conflicts 로 빼고 closes 에 넣지 않는다.
+ * created_at 이 늦은 행이 고친 행이라는 보장이 없어서다(55 리뷰). 빠진 날은 박스에서 "누락"으로 다뤄 판정을 보류한다.
+ */
+export function closesByDate(rows: { trade_date: string; close: number }[]): { closes: DailyClose[]; conflicts: string[] } {
+  const byDate = new Map<string, Set<number>>();
+  for (const r of rows) {
+    if (!r.trade_date || !(Number(r.close) > 0)) continue;
+    if (!byDate.has(r.trade_date)) byDate.set(r.trade_date, new Set());
+    byDate.get(r.trade_date)!.add(Number(r.close));
+  }
+  const closes: DailyClose[] = [];
+  const conflicts: string[] = [];
+  for (const [date, set] of [...byDate.entries()].sort(([x], [y]) => x.localeCompare(y))) {
+    if (set.size > 1) conflicts.push(date);
+    else closes.push({ date, close: [...set][0] });
+  }
+  return { closes, conflicts };
+}
+
+/**
+ * ok = 상단·하단 있음 / forming = 구간 거래일이 3일 미만(정상적인 부족) /
+ * incomplete = 구간 거래일 중 저장 종가가 없거나 불일치한 날이 있음(판정 보류) / unavailable = 달력·종가 조회 실패, 고점일·기준일이 달력에 없음
+ */
+export type BoxStatus = "ok" | "forming" | "incomplete" | "unavailable";
+
+/** 박스 구간의 거래일(달력 기준, 고점 +2 ~ ref). 고점일이나 기준일이 달력에 없으면 null — 구간을 정할 수 없다. */
+function boxDays(calendar: string[], peakDate: string, ref: string): string[] | null {
+  const p = calendar.indexOf(peakDate);
+  if (p < 0 || !calendar.includes(ref)) return null;
+  return calendar.slice(p + PRICE_BOX.startAfterPeakDays).filter((d) => d <= ref);
+}
+
+export function priceBox(
+  closes: DailyClose[],
+  calendar: string[],
+  peakDate: string,
+  ref: string
+): { status: BoxStatus; high: number | null; low: number | null; days: number } {
+  const days = boxDays(calendar, peakDate, ref);
+  if (!days) return { status: "unavailable", high: null, low: null, days: 0 };
+  const byDate = new Map(closes.map((c) => [c.date, c.close]));
+  const present = days.filter((d) => byDate.has(d)).map((d) => byDate.get(d)!);
+  if (days.length < PRICE_BOX.minDays) return { status: "forming", high: null, low: null, days: present.length };
+  if (present.length < days.length) return { status: "incomplete", high: null, low: null, days: present.length };
+  return { status: "ok", high: Math.max(...present), low: Math.min(...present), days: present.length };
+}
+
+/**
+ * 첫 box_break(55): 박스가 전날까지 이미 있을 때(구간 거래일 ≥ 3, 모두 저장 종가 있음) 그날 종가 > 전날까지 박스 상단.
+ * 그날 종가는 비교에만 쓰고 그날 박스에는 넣지 않는다. 같은 상승 구간에서 한 번만 — upTo 까지 가장 이른 돌파.
+ * 돌파 전에 종가가 빠진(또는 불일치한) 거래일을 만나면 거기서 멈추고 held 를 돌려준다 —
+ * 사건은 append-only 라, 빠진 날 때문에 상단을 낮게 잡아 틀린 돌파를 확정하지 않으려는 것이다.
+ */
+export type BoxBreakResult =
+  | { status: "break"; date: string; close: number; boxHigh: number }
+  | { status: "none" }
+  | { status: "held"; missingDate: string }
+  | { status: "unavailable" };
+
+export function firstBoxBreak(closes: DailyClose[], calendar: string[], peakDate: string, upTo: string): BoxBreakResult {
+  const days = boxDays(calendar, peakDate, upTo);
+  if (!days) return { status: "unavailable" };
+  const byDate = new Map(closes.map((c) => [c.date, c.close]));
+  let high = -Infinity;
+  for (let k = 0; k < days.length; k++) {
+    const close = byDate.get(days[k]);
+    if (close === undefined) return { status: "held", missingDate: days[k] };
+    if (k >= PRICE_BOX.minDays && close > high) return { status: "break", date: days[k], close, boxHigh: high };
+    high = Math.max(high, close);
+  }
+  return { status: "none" };
+}
+
+/**
+ * 최근 사건 하나(55 리뷰). 지금 상승 구간의 사건과, 지금 구간 고점일 이후에 난 다른 구간 사건(고점을 갱신한 날의
+ * rebreak·box_break 는 갱신 전 구간에 붙는다)을 함께 본다. 같은 날이면 아래 순서로 하나를 고른다 — 정렬을 결정적으로.
+ */
+export const EVENT_PRIORITY: PullbackEventType[] = [
+  "broken", "expired", "rebreak", "box_break", "rebound",
+  "level_touch_78.6", "level_touch_61.8", "level_touch_50", "level_touch_38.2", "level_touch_23.6",
+];
+
+export function pickLatestEvent(
+  events: { type: string; date: string; rally_id: string }[],
+  current: { rallyId: string; peakDate: string | null }
+): { type: string; date: string } | null {
+  const rank = (t: string) => {
+    const i = EVENT_PRIORITY.indexOf(t as PullbackEventType);
+    return i < 0 ? EVENT_PRIORITY.length : i;
+  };
+  const eligible = events.filter((e) => e.rally_id === current.rallyId || (current.peakDate !== null && e.date >= current.peakDate));
+  eligible.sort(
+    (a, b) =>
+      b.date.localeCompare(a.date) ||
+      rank(a.type) - rank(b.type) ||
+      Number(b.rally_id === current.rallyId) - Number(a.rally_id === current.rallyId) ||
+      a.rally_id.localeCompare(b.rally_id)
+  );
+  return eligible[0] ? { type: eligible[0].type, date: eligible[0].date } : null;
+}
+
+/**
  * 재돌파 대기 표 보조 칸(2026-12-04, 48). 표시·관찰용 사실만 — 판정·사건 기준에는 쓰지 않는다.
- * 손절가 = 눌림 최저가. % 는 A(재돌파가)·B(반등 확인가) 대비. B ≥ A 면 눌림 폭이 1 ATR 미만이라 B 를 보이지 않는다.
+ * 손절가 = 박스 하단, 손절 폭 = 박스 상단 대비(55, 옛 기준은 눌림 최저가·A 대비).
+ * B 대비 % 도 박스 하단 기준. B ≥ 고점 돌파가면 눌림 폭이 1 ATR 미만이라 B 를 보이지 않는다(옛 규칙 그대로).
  */
 export const WATCH_NOTE = {
-  wideStopPct: -10, // A 대비 손절 폭이 이보다 멀면(더 작으면) "손절 폭 큼"
+  wideStopPct: -10, // 박스 상단 대비 손절 폭이 이보다 멀면(더 작으면) "손절 폭 큼"
   longSidewaysDays: 10, // 고점 후 경과 거래일 ≥ 10
   staleCaptureDays: 20, // 마지막 포착 후 경과 거래일 ≥ 20
   fallingSavedDays: 3, // 최근 저장일 3번 연속 종가 하락(직전 저장일 대비) — 저장일 4개가 필요하다
 } as const;
 
-// "이미 A 위"는 넣지 않는다 — A 가 오늘 봉을 포함한 눌림 구간 최고가라 종가가 A 를 넘을 수 없다(48 확인)
+// "이미 A 위"는 넣지 않는다 — A(고점 돌파가)가 오늘 봉을 포함한 눌림 구간 최고가라 종가가 A 를 넘을 수 없다(48 확인).
+// 박스는 기준일 전날까지라(57) 종가가 상단을 넘을 수 있다 — 꼬리표가 아니라 boxBreakToday 로 따로 다룬다
 export type WatchTag = "long_sideways" | "falling" | "stale_capture";
 
+/** 박스가 없으면 null — 손절가를 정할 수 없고, 그 종목은 주의로 간다(watchGroup). */
 export function stopLossNote(
-  pullbackLow: number | null,
-  triggers: { rebound: number; rebreak: number } | null
-): { price: number; vsA: number; vsB: number | null; wide: boolean; bHidden: boolean } | null {
-  if (pullbackLow === null || !triggers || !(triggers.rebreak > 0)) return null;
-  const bHidden = triggers.rebound >= triggers.rebreak;
-  const vsA = (pullbackLow / triggers.rebreak - 1) * 100;
+  box: { high: number | null; low: number | null },
+  triggers: { rebound: number; peakBreak: number } | null
+): { price: number; vsBox: number; vsB: number | null; wide: boolean; bHidden: boolean } | null {
+  if (box.high === null || box.low === null || !(box.high > 0)) return null;
+  const vsBox = (box.low / box.high - 1) * 100;
+  const bHidden = !triggers || triggers.rebound >= triggers.peakBreak;
   return {
-    price: pullbackLow,
-    vsA,
-    vsB: bHidden || !(triggers.rebound > 0) ? null : (pullbackLow / triggers.rebound - 1) * 100,
-    wide: vsA < WATCH_NOTE.wideStopPct,
+    price: box.low,
+    vsBox,
+    vsB: bHidden || !(triggers!.rebound > 0) ? null : (box.low / triggers!.rebound - 1) * 100,
+    wide: vsBox < WATCH_NOTE.wideStopPct,
     bHidden,
   };
 }
@@ -397,38 +519,41 @@ export function watchTags(s: {
 
 /**
  * 재돌파 대기 묶음(49). 표시 순서만 정한다 — 판정·사건 기준과 무관.
- * ready(대기) = 꼬리표 없음 그리고 손절 폭 큼 아님. 나머지는 caution(주의).
+ * ready(대기) = 박스 있음(stopLoss 가 있음) 그리고 꼬리표 없음 그리고 손절 폭 큼 아님 그리고 오늘 박스 돌파 아님. 나머지는 caution(주의).
+ * 박스가 없으면(형성 중) 주의다(55). 오늘 종가가 전날까지 박스 상단을 넘었으면 더는 대기가 아니다(57) — 주의 맨 앞에 "오늘 박스 돌파"로 보인다.
  */
 export type WatchGroup = "ready" | "caution";
-const CAUTION_ORDER = ["falling", "long_sideways", "stale_capture", "wide_stop"] as const;
+const CAUTION_ORDER = ["box_break_today", "falling", "long_sideways", "stale_capture", "wide_stop", "box_forming"] as const;
 
-export function watchGroup(tags: WatchTag[], stopLoss: { wide: boolean } | null): WatchGroup {
-  return tags.length === 0 && !stopLoss?.wide ? "ready" : "caution";
+export function watchGroup(tags: WatchTag[], stopLoss: { wide: boolean } | null, boxBreakToday = false): WatchGroup {
+  return !boxBreakToday && tags.length === 0 && stopLoss !== null && !stopLoss.wide ? "ready" : "caution";
 }
 
 type Sortable = {
   tags: WatchTag[];
   stopLoss: { wide: boolean } | null;
-  triggers: { rebreakPct: number } | null;
+  boxHigh: number | null;
+  close: number;
+  boxBreakToday?: boolean;
   prevGroup?: WatchGroup | null;
 };
 
 function cautionRank(it: Sortable): number {
-  const flags: string[] = [...it.tags, ...(it.stopLoss?.wide ? ["wide_stop"] : [])];
+  const flags: string[] = [...(it.boxBreakToday ? ["box_break_today"] : []), ...it.tags, ...(it.stopLoss?.wide ? ["wide_stop"] : []), ...(it.stopLoss ? [] : ["box_forming"])];
   return Math.min(...flags.map((f) => CAUTION_ORDER.indexOf(f as (typeof CAUTION_ORDER)[number])).filter((i) => i >= 0), CAUTION_ORDER.length);
 }
 
-const rebreakPct = (it: Sortable) => it.triggers?.rebreakPct ?? Infinity;
+const boxHighPct = (it: Sortable) => (it.boxHigh !== null && it.close > 0 ? (it.boxHigh / it.close - 1) * 100 : Infinity);
 const movedFirst = (it: Sortable) => (it.prevGroup === "ready" ? 0 : 1);
 
 /**
- * ready 는 재돌파가까지 % 가 작은 순. caution 은 전날 대기였다가 넘어온 종목을 먼저(50, 접힌 묶음을 열면 바로 보이게),
- * 그다음 꼬리표 우선순위(하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼), 같으면 재돌파가까지 % 작은 순.
+ * ready 는 박스 상단까지 % 가 작은 순(55, 옛 기준은 재돌파가). caution 은 전날 대기였다가 넘어온 종목을 먼저(50, 접힌 묶음을 열면 바로 보이게),
+ * 그다음 사유 우선순위(오늘 박스 돌파 > 하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼 > 박스 형성 중), 같으면 박스 상단까지 % 작은 순(박스 없으면 끝).
  */
 export function splitWatchGroups<T extends Sortable>(items: T[]): { ready: T[]; caution: T[] } {
-  const ready = items.filter((it) => watchGroup(it.tags, it.stopLoss) === "ready").sort((a, b) => rebreakPct(a) - rebreakPct(b));
+  const ready = items.filter((it) => watchGroup(it.tags, it.stopLoss, it.boxBreakToday) === "ready").sort((a, b) => boxHighPct(a) - boxHighPct(b));
   const caution = items
-    .filter((it) => watchGroup(it.tags, it.stopLoss) === "caution")
-    .sort((a, b) => movedFirst(a) - movedFirst(b) || cautionRank(a) - cautionRank(b) || rebreakPct(a) - rebreakPct(b));
+    .filter((it) => watchGroup(it.tags, it.stopLoss, it.boxBreakToday) === "caution")
+    .sort((a, b) => movedFirst(a) - movedFirst(b) || cautionRank(a) - cautionRank(b) || boxHighPct(a) - boxHighPct(b));
   return { ready, caution };
 }

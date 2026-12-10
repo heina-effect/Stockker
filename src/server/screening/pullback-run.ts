@@ -5,7 +5,9 @@ import { getDomesticStockDailyAdjustedRecent } from "@/server/kis/rest-client";
 import { formatKSTDateCompact } from "@/server/screening/storage";
 import { isSaveRunInProgress } from "@/server/screening/save-run-state";
 import { getTradingDaysBetween } from "@/server/screening/trading-calendar";
-import { simulateWatch, stopLossNote, triggerPrices, watchGroup, watchTags, type Bar, type WatchGroup, type WatchTag, type PullbackEvent, type Rally, type WatchSnapshot, type WatchState } from "@/lib/screening/pullback";
+import { fetchAllRows } from "@/server/screening/paginate";
+import { appendLedger, readLedger, type BoxBreakEventRow, type LedgerEntry } from "@/server/screening/box-break-ledger";
+import { closesByDate, depthOf, EVENT_PRIORITY, firstBoxBreak, pickLatestEvent, priceBox, PULLBACK_CRITERIA, type BoxBreakResult, type BoxStatus, simulateWatch, stopLossNote, triggerPrices, watchGroup, watchTags, type Bar, type DailyClose, type WatchGroup, type WatchTag, type PullbackEvent, type Rally, type WatchSnapshot, type WatchState } from "@/lib/screening/pullback";
 
 /**
  * 눌림 감시 하루 실행(2026-11-23, 36). 15:41 저장 실행이 성공으로 끝난 뒤 같은 요청 안에서 이어 돈다(2026-11-25, 41).
@@ -18,9 +20,23 @@ import { simulateWatch, stopLossNote, triggerPrices, watchGroup, watchTags, type
  * 3. 저장: 마지막 봉의 스냅샷(pullback_watch, 같은 날이면 덮어씀), 그 스냅샷의 상승 구간(pullback_rallies),
  *    그날 생긴 사건(pullback_events, append-only, 이미 있으면 넣지 않음)
  *    과거 날짜의 사건은 넣지 않는다 — 첫 실행에서 지난 사건을 소급해 만들지 않기 위해서다.
+ * 4. box_break(55)는 simulateWatch 밖에서 본다 — 박스가 KIS 일봉이 아니라 stock_trajectory 저장 종가로 정해지기 때문이다.
+ *    어제 끝 상태의 상승 구간(어제까지 걸은 결과)으로 박스를 정하고, 오늘 종가가 어제까지 박스 상단을 처음 넘으면 남긴다.
+ *    구간 거래일 중 종가가 빠지거나 불일치한 날이 있으면 판정을 보류한다(held) — append-only 라 틀린 돌파를 확정하지 않는다.
+ *    box_break 는 다른 사건과 따로 넣는다 — 022(type CHECK 에 box_break 추가)가 적용되기 전에는 이 행만 거절되고 다른 사건은 남게 하려는 것이다.
+ *    그 실패는 부분 실패로 ok=false 다(수동 실행 207, 저장 응답 한 줄 "partial").
+ * 5. box_break 재처리(55 리뷰, 사용자 승인 2026-12-07). 3번 "과거 날짜 사건은 넣지 않는다"의 예외이며,
+ *    그날 실패·보류했다는 기록(box-break-ledger)이 있는 것만 넣는다. DB 에 사건이 없다는 사실만으로는 넣지 않는다.
+ *    - write_failed: 그날 거절된 행을 장부에 적힌 그대로 다시 넣는다. 상승 구간이 그 뒤 갱신·종료됐어도 된다.
+ *    - held(그날 그 구간 판정 보류) / skipped(그날 조회 실패로 판정 전체 건너뜀): 지금 감시 중인 구간(어제 기준)의
+ *      첫 돌파일이 그 보류일 이하(skipped 는 같은 날)일 때만 다시 계산해 넣는다. 감시가 갱신·종료된 구간은 다시 계산하지 않는다(미해결 범위).
+ *    - 근거 없이 찾은 지난 돌파는 넣지 않고 unconfirmed 로 보고만 한다.
+ *    BOX_BREAK_RECOVERY_FROM 이전 날짜는 어느 경우에도 넣지 않는다.
  */
 
 export const PULLBACK_UNIVERSE_TRADING_DAYS = 30;
+// box_break 를 처음 저장할 수 있게 된 날(55 배포 다음 거래일). 이보다 앞선 돌파는 재처리하지 않는다
+export const BOX_BREAK_RECOVERY_FROM = "20261208";
 const DAILY_WINDOW_CALENDAR_DAYS = 120; // 한 번 호출로 약 80봉 — ATR 21봉 + 걷기 45봉
 
 export interface PullbackRunSummary {
@@ -42,6 +58,15 @@ export interface PullbackRunSummary {
   todayEvents: Record<string, number>;
   written: { watch: number; rallies: number; events: number } | null;
   writeError: string | null;
+  // box_break(55). error 가 있으면 부분 실패로 ok=false — 다른 저장은 그대로 성공했을 수 있다
+  boxBreak: {
+    error: string | null; // 종가 조회·기존 행 조회·저장·장부 읽기/쓰기 실패
+    held: { symbol: string; reason: "missing_close" | "unavailable"; date: string | null }[]; // 판정 보류
+    conflicts: { symbol: string; dates: string[] }[]; // 같은 날 발굴일별 종가가 달라 뺀 날짜
+    // 지난 날짜로 실제 삽입된 box_break(dryRun 이면 넣을 후보). source = 근거 장부 항목 종류
+    recovered: { symbol: string; date: string; source: LedgerEntry["kind"] }[];
+    unconfirmed: { symbol: string; date: string }[]; // 지난 돌파인데 사건도 실패·보류 기록도 없어 넣지 않음
+  };
   rows: {
     symbol: string;
     name: string;
@@ -49,6 +74,7 @@ export interface PullbackRunSummary {
     snapshot: WatchSnapshot | null;
     rally: Rally | null;
     todayEvents: PullbackEvent[];
+    recoveredEvents: (PullbackEvent & { source: LedgerEntry["kind"] })[]; // 다시 계산한 box_break 재처리분(held·skipped 근거)
     // 오늘 사건이 가리키는 상승 구간(고점을 갱신한 날의 사건은 갱신 전 구간을 가리킨다)
     eventRallies: Rally[];
   }[];
@@ -92,7 +118,8 @@ function toBarsBefore(raw: any[], today: string): Bar[] {
 
 /** afterSave: 저장 실행이 스스로 이어 부를 때만 true — 진행 중 표시는 자기 자신이라 검사하지 않는다. */
 export async function runPullbackWatch(
-  opts: { dryRun?: boolean; now?: Date; afterSave?: boolean } = {}
+  // boxBreakRecoveryFrom: 테스트가 재처리 경계를 옮길 때만 쓴다(기본 BOX_BREAK_RECOVERY_FROM)
+  opts: { dryRun?: boolean; now?: Date; afterSave?: boolean; boxBreakRecoveryFrom?: string } = {}
 ): Promise<PullbackRunSummary> {
   const now = opts.now ?? new Date();
   const dryRun = opts.dryRun === true;
@@ -125,6 +152,7 @@ export async function runPullbackWatch(
   if (calErr) throw calErr;
   const from = ((cal || []) as { trade_date: string }[]).at(-1)?.trade_date;
   if (!from) throw new Error("trading_calendar_empty");
+  const calDates = ((cal || []) as { trade_date: string }[]).map((c) => c.trade_date).reverse(); // 오름차순
   const { data: items, error: itemErr } = await supabase
     .from("overnight_screening_items")
     .select("symbol,name,date")
@@ -162,6 +190,72 @@ export async function runPullbackWatch(
     }
   }
 
+  // 박스용 저장 종가 — 30거래일 창(고점은 만료 15봉 안이라 이 창에 든다). 발굴일별 행이 많아 페이지로 읽는다.
+  // 조회가 실패하면 box_break 판정을 통째로 건너뛰고 부분 실패로 남긴다(빈 종가를 "누락"으로 오인하지 않게)
+  const boxBreak: PullbackRunSummary["boxBreak"] = { error: null, held: [], conflicts: [], recovered: [], unconfirmed: [] };
+  const recoveryFrom = opts.boxBreakRecoveryFrom ?? BOX_BREAK_RECOVERY_FROM;
+  const closesBySymbol = new Map<string, DailyClose[]>();
+  const existingBoxBreak = new Set<string>(); // symbol|rally_id
+  const ledger = await readLedger();
+  if (ledger.error) boxBreak.error = `ledger_read_failed ${ledger.error}`; // 근거를 못 읽으면 재처리하지 않는다
+  const replayRows = new Map<string, BoxBreakEventRow>(); // symbol|rally_id → 장부의 거절된 행
+  for (const e of ledger.entries) {
+    if (e.kind === "write_failed" && e.row.date >= recoveryFrom && !replayRows.has(`${e.row.symbol}|${e.row.rally_id}`)) {
+      replayRows.set(`${e.row.symbol}|${e.row.rally_id}`, e.row);
+    }
+  }
+  let boxReady = true;
+  try {
+    for (let i = 0; i < symbols.length; i += 200) {
+      const chunk = symbols.slice(i, i + 200);
+      const rows = await fetchAllRows<{ symbol: string; trade_date: string; close: number }>((a, b) =>
+        supabase
+          .from("stock_trajectory")
+          .select("symbol,trade_date,close")
+          .in("symbol", chunk)
+          .gte("trade_date", from)
+          .lte("trade_date", today)
+          .order("symbol", { ascending: true })
+          .order("trade_date", { ascending: true })
+          .order("discovery_date", { ascending: true })
+          .range(a, b)
+      );
+      const bySym = new Map<string, typeof rows>();
+      for (const r of rows) bySym.set(r.symbol, [...(bySym.get(r.symbol) ?? []), r]);
+      for (const [sym, list] of bySym) {
+        const { closes, conflicts } = closesByDate(list);
+        closesBySymbol.set(sym, closes);
+        if (conflicts.length) boxBreak.conflicts.push({ symbol: sym, dates: conflicts });
+      }
+    }
+    // 기존 box_break — 장부의 거절된 행은 포착 창을 벗어난 종목일 수 있어 함께 본다
+    const existSymbols = [...new Set([...symbols, ...[...replayRows.values()].map((r) => r.symbol)])];
+    for (let i = 0; i < existSymbols.length; i += 200) {
+      const { data: ex, error: exErr } = await supabase
+        .from("pullback_events")
+        .select("symbol,rally_id")
+        .eq("type", "box_break")
+        .in("symbol", existSymbols.slice(i, i + 200));
+      if (exErr) throw exErr;
+      for (const e of (ex || []) as { symbol: string; rally_id: string }[]) existingBoxBreak.add(`${e.symbol}|${e.rally_id}`);
+    }
+  } catch (e) {
+    boxReady = false;
+    boxBreak.error = `box_query_failed ${(e as { message?: string })?.message ?? String(e)}`.trim();
+    console.error("[Pullback] box_break 판정 건너뜀 — 종가·기존 사건 조회 실패:", boxBreak.error);
+  }
+  // 그날 실패·보류 근거(장부). 장부를 못 읽었으면 비어 있다
+  const evidence = (symbol: string, rallyId: string, breakDate: string): LedgerEntry["kind"] | null => {
+    if (ledger.error) return null;
+    for (const e of ledger.entries) {
+      if (e.kind === "held" && e.symbol === symbol && e.rallyId === rallyId && e.runDate >= breakDate) return "held";
+      if (e.kind === "skipped" && e.runDate === breakDate) return "skipped";
+    }
+    return null;
+  };
+  const newLedger: LedgerEntry[] = [];
+  if (!boxReady) newLedger.push({ kind: "skipped", runDate: today });
+
   // 3. 종목별 계산
   let kisCalls = 0;
   const failed: PullbackRunSummary["failed"] = [];
@@ -188,8 +282,24 @@ export async function runPullbackWatch(
       const snapshot = res.snapshot;
       const rally = snapshot ? res.rallies.find((r) => r.id === snapshot.rallyId) ?? null : null;
       const todayEvents = res.events.filter((e) => e.date === today);
-      const eventRallies = res.rallies.filter((r) => todayEvents.some((e) => e.rallyId === r.id));
-      rows.push({ symbol, name: meta.name, lastCaptureDate: meta.lastCaptureDate, snapshot, rally, todayEvents, eventRallies });
+      const recoveredEvents: PullbackRunSummary["rows"][number]["recoveredEvents"] = [];
+      const ev = boxReady ? evaluateBoxBreak(bars, closesBySymbol.get(symbol) ?? [], calDates, today) : null;
+      if (ev?.result.status === "break") {
+        const e = boxBreakEvent(bars, ev.rally, ev.result);
+        const key = `${symbol}|${ev.rally.id}`;
+        if (e.date === today) todayEvents.push(e);
+        else if (!existingBoxBreak.has(key) && !replayRows.has(key)) {
+          const source = e.date >= recoveryFrom ? evidence(symbol, ev.rally.id, e.date) : null;
+          if (source) recoveredEvents.push({ ...e, source });
+          else boxBreak.unconfirmed.push({ symbol, date: e.date });
+        }
+      } else if (ev && (ev.result.status === "held" || ev.result.status === "unavailable")) {
+        const held = ev.result.status === "held" ? { reason: "missing_close" as const, date: ev.result.missingDate } : { reason: "unavailable" as const, date: null };
+        boxBreak.held.push({ symbol, ...held });
+        newLedger.push({ kind: "held", runDate: today, symbol, rallyId: ev.rally.id });
+      }
+      const eventRallies = res.rallies.filter((r) => [...todayEvents, ...recoveredEvents].some((e) => e.rallyId === r.id));
+      rows.push({ symbol, name: meta.name, lastCaptureDate: meta.lastCaptureDate, snapshot, rally, todayEvents, recoveredEvents, eventRallies });
     } catch (e) {
       failed.push({ symbol, error: (e as Error)?.message || String(e) });
     }
@@ -245,8 +355,8 @@ export async function runPullbackWatch(
         detected_on: x.detectedOn,
       }));
     });
-    const eventRows = rows.flatMap((r) =>
-      r.todayEvents.map((e) => ({
+    const allEventRows = rows.flatMap((r) =>
+      [...r.todayEvents, ...r.recoveredEvents].map((e) => ({
         symbol: r.symbol,
         rally_id: e.rallyId,
         type: e.type,
@@ -258,21 +368,61 @@ export async function runPullbackWatch(
         run_at: runAt,
       }))
     );
+    const eventRows = allEventRows.filter((e) => e.type !== "box_break");
+    // box_break: 오늘 것 + 다시 계산한 재처리분 + 장부의 거절된 행(아직 DB 에 없는 것). 같은 구간은 한 행
+    const boxRows = allEventRows.filter((e) => e.type === "box_break");
+    for (const [key, row] of replayRows) {
+      if (existingBoxBreak.has(key) || boxRows.some((r) => `${r.symbol}|${r.rally_id}` === key)) continue;
+      boxRows.push({ ...row, run_at: runAt });
+    }
+    const sourceOf = new Map<string, LedgerEntry["kind"]>([
+      ...[...replayRows.keys()].map((k) => [k, "write_failed"] as const),
+      ...rows.flatMap((r) => r.recoveredEvents.map((e) => [`${r.symbol}|${e.rallyId}`, e.source] as const)),
+    ]);
+    // ignoreDuplicates 로 건너뛴 행은 세지 않는다 — RETURNING 은 실제 삽입된 행만 돌려준다(55 재리뷰)
+    const inserted = async (table: string, rowsToWrite: object[], onConflict: string, returning: string) => {
+      const { data, error } = await supabase.from(table).upsert(rowsToWrite, { onConflict, ignoreDuplicates: true }).select(returning);
+      return { rows: (data ?? []) as unknown as Record<string, string>[], error };
+    };
     try {
+      let ralliesInserted = 0;
       if (rallyRows.length) {
-        const { error } = await supabase.from("pullback_rallies").upsert(rallyRows, { onConflict: "symbol,rally_id", ignoreDuplicates: true });
-        if (error) throw error;
+        const r = await inserted("pullback_rallies", rallyRows, "symbol,rally_id", "symbol,rally_id");
+        if (r.error) throw r.error;
+        ralliesInserted = r.rows.length;
       }
       if (watchRows.length) {
         const { error } = await supabase.from("pullback_watch").upsert(watchRows, { onConflict: "date,symbol" });
         if (error) throw error;
       }
+      let eventsInserted = 0;
       if (eventRows.length) {
         // ON CONFLICT DO NOTHING — UPDATE 가 아니라 append-only 트리거에 걸리지 않는다
-        const { error } = await supabase.from("pullback_events").upsert(eventRows, { onConflict: "symbol,rally_id,type", ignoreDuplicates: true });
-        if (error) throw error;
+        const r = await inserted("pullback_events", eventRows, "symbol,rally_id,type", "symbol,rally_id,type,date");
+        if (r.error) throw r.error;
+        eventsInserted = r.rows.length;
       }
-      written = { watch: watchRows.length, rallies: rallyRows.length, events: eventRows.length };
+      if (boxRows.length) {
+        const r = await inserted("pullback_events", boxRows, "symbol,rally_id,type", "symbol,rally_id,type,date");
+        if (r.error) {
+          boxBreak.error = `box_break_write_failed ${r.error.code ?? ""} ${r.error.message ?? ""}`.replace(/\s+/g, " ").trim();
+          console.error("[Pullback] box_break 저장 실패(022 미적용 가능성):", boxBreak.error);
+          // 거절된 행을 그대로 장부에 남긴다 — 다음 실행이 이 행을 다시 넣는다. 이미 장부에 있는 행은 다시 적지 않는다
+          for (const row of boxRows) {
+            if (replayRows.has(`${row.symbol}|${row.rally_id}`)) continue;
+            const rest: Partial<typeof row> = { ...row };
+            delete rest.run_at; // 장부에는 실행 시각을 남기지 않는다 — 재처리가 그 실행의 run_at 을 새로 붙인다
+            newLedger.push({ kind: "write_failed", runDate: today, row: rest as BoxBreakEventRow });
+          }
+        } else {
+          eventsInserted += r.rows.length;
+          for (const x of r.rows) {
+            const key = `${x.symbol}|${x.rally_id}`;
+            if (x.date < today) boxBreak.recovered.push({ symbol: x.symbol, date: x.date, source: sourceOf.get(key) ?? "write_failed" });
+          }
+        }
+      }
+      written = { watch: watchRows.length, rallies: ralliesInserted, events: eventsInserted };
     } catch (e) {
       const err = e as { message?: string; code?: string };
       writeError = `${err.code ?? ""} ${err.message ?? String(e)}`.trim();
@@ -280,9 +430,23 @@ export async function runPullbackWatch(
     }
   }
 
+  if (dryRun) {
+    // 넣지 않는다 — 넣을 후보만 보인다
+    for (const r of rows) for (const e of r.recoveredEvents) boxBreak.recovered.push({ symbol: r.symbol, date: e.date, source: e.source });
+    for (const row of replayRows.values()) {
+      if (!existingBoxBreak.has(`${row.symbol}|${row.rally_id}`)) boxBreak.recovered.push({ symbol: row.symbol, date: row.date, source: "write_failed" });
+    }
+  } else {
+    const ledgerErr = await appendLedger(newLedger);
+    if (ledgerErr) {
+      boxBreak.error = [boxBreak.error, `ledger_write_failed ${ledgerErr}`].filter(Boolean).join(" / ");
+      console.error("[Pullback] box_break 장부 쓰기 실패 — 이번 실패·보류는 재처리 근거가 없다:", ledgerErr);
+    }
+  }
+
   const finishedAt = new Date();
   return {
-    ok: writeError === null,
+    ok: writeError === null && boxBreak.error === null,
     dryRun,
     today,
     startedAt: new Date(t0).toISOString(),
@@ -299,8 +463,36 @@ export async function runPullbackWatch(
     todayEvents,
     written,
     writeError,
+    boxBreak,
     rows,
   };
+}
+
+/**
+ * box_break 판정(55). 어제까지 걸은 결과의 상승 구간을 쓴다 — 오늘 고점을 갱신해도 사건은 갱신 전 구간에 붙는다(rebreak 와 같다).
+ * 어제 감시가 끝났거나(broken·expired) 감시 중이 아니면 null. result 는 그 구간의 오늘까지 첫 돌파(또는 보류·없음).
+ */
+export function evaluateBoxBreak(
+  bars: Bar[],
+  closes: DailyClose[],
+  calendar: string[],
+  today: string
+): { rally: Rally; result: BoxBreakResult } | null {
+  if (bars.length < 2 || bars.at(-1)!.date !== today) return null;
+  const from = Math.max(0, bars.length - PULLBACK_CRITERIA.simulateBars); // 오늘까지 걷는 simulateWatch 와 같은 시작점
+  const y = simulateWatch(bars.slice(0, -1), from);
+  if (!y.snapshot || y.snapshot.state === "broken" || y.snapshot.state === "expired") return null;
+  const rally = y.rallies.find((r) => r.id === y.snapshot!.rallyId);
+  if (!rally) return null;
+  return { rally, result: firstBoxBreak(closes, calendar, rally.peakDate, today) };
+}
+
+/** 돌파일 기준 사건 행. depth 는 그날까지의 눌림 최저가 기준. */
+function boxBreakEvent(bars: Bar[], rally: Rally, brk: Extract<BoxBreakResult, { status: "break" }>): PullbackEvent {
+  const end = bars.findIndex((b) => b.date === brk.date);
+  const upTo = end < 0 ? bars.length : end + 1;
+  const low = Math.min(...bars.slice(rally.peakIndex + 1, upTo).map((b) => b.low));
+  return { date: brk.date, type: "box_break", rallyId: rally.id, close: brk.close, depth: depthOf(rally, low), atr20: rally.atr20, price: brk.boxHigh };
 }
 
 export interface PullbackWatchItem {
@@ -319,8 +511,17 @@ export interface PullbackWatchItem {
   close: number;
   atr20: number | null;
   // 다음 거래일 가격 알림용. 거래량 조건은 담기지 않는다
-  triggers: { rebound: number; reboundPct: number; rebreak: number; rebreakPct: number } | null;
-  stopLoss: ReturnType<typeof stopLossNote>;
+  triggers: { rebound: number; reboundPct: number; peakBreak: number; peakBreakPct: number } | null;
+  // 종가 박스(55): 고점 +2 거래일부터 기준일 전날까지 저장 종가의 최고·최저(57 — box_break 판정과 같은 박스). boxStatus 가 ok 일 때만 상단·하단이 있다
+  // forming = 전날까지 구간 3거래일 미만, incomplete = 구간·기준일에 종가 누락·불일치(보류), unavailable = 달력·종가·상승 구간 조회 실패
+  // 기준일 저장 종가는 박스에 넣지 않고 상단과 비교만 한다 — 넘으면 boxBreakToday(대기에서 빠져 주의 맨 앞)
+  boxStatus: BoxStatus;
+  boxHigh: number | null;
+  boxLow: number | null;
+  boxDays: number;
+  boxBreakToday: boolean;
+  peakBreak: number | null; // 고점 돌파가(옛 A·재돌파 기준가) = 눌림 최고가. rebreak 사건 기준과 같다
+  stopLoss: ReturnType<typeof stopLossNote>; // 손절가 = 박스 하단, 폭 = 박스 상단 대비(55). 박스 없으면 null
   peakDays: number | null; // 고점 후 경과 거래일. 달력에 없으면 null
   captureDays: number | null; // 마지막 포착 후 경과 거래일
   tags: WatchTag[];
@@ -332,6 +533,29 @@ export interface PullbackWatchItem {
 }
 
 const HISTORY_SAVED_DAYS = 5;
+
+/**
+ * 그 저장일 실행이 기록한 돌파 사건(55 재리뷰). 고점을 갱신한 날은 종목 상태가 rally 라 재돌파 대기 목록(pullback·deep)에서
+ * 빠지고, 그날 rebreak·box_break 는 갱신 전 구간에 붙는다. 그래서 목록과 따로 모아 화면·일일 스냅샷에 남긴다.
+ * run_at 이 그 저장일(KST)인 rebreak·box_break 전부 — 재처리로 그날 넣은 지난 날짜 box_break 도 recovered 로 포함한다.
+ */
+export interface PullbackBreakout {
+  symbol: string;
+  name: string | null;
+  type: "rebreak" | "box_break";
+  date: string; // 사건 날짜(돌파일)
+  rallyId: string;
+  close: number;
+  price: number | null; // 기준가: rebreak 는 눌림 최고가, box_break 는 전날까지 박스 상단
+  state: WatchState | null; // 그 저장일 그 종목의 감시 상태(고점 갱신일이면 rally). 행이 없으면 null
+  recovered: boolean; // 사건 날짜가 저장일보다 앞(재처리)
+}
+
+/** KST 날짜(YYYYMMDD) 0시의 UTC ISO 문자열. */
+function kstDayStartIso(ymd: string, addDays = 0): string {
+  const t = Date.UTC(Number(ymd.slice(0, 4)), Number(ymd.slice(4, 6)) - 1, Number(ymd.slice(6, 8)) + addDays) - 9 * 3600_000;
+  return new Date(t).toISOString();
+}
 
 export interface PullbackWatchChange {
   prevDate: string;
@@ -364,6 +588,11 @@ export async function getPullbackWatchList(): Promise<{
   items: PullbackWatchItem[];
   change?: PullbackWatchChange | null;
   unavailable?: string;
+  // 박스 계산에 필요한 조회(달력·상승 구간·종가)가 실패함(55). 이때 박스는 모두 unavailable 이고,
+  // 전날 묶음 비교가 왜곡되므로 change 는 null 로 둔다
+  boxError?: string;
+  breakouts?: PullbackBreakout[];
+  breakoutsError?: string;
 }> {
   const supabase = getSupabaseAdmin();
   if (!supabase) return { date: null, items: [], unavailable: "supabase_not_configured" };
@@ -406,11 +635,14 @@ export async function getPullbackWatchList(): Promise<{
   const history = new Map<string, Map<string, { state: string; depth: number | null; close: number }>>();
   let savedDates: string[] = []; // 오래된 → 최근, date 이하
   let calendar: string[] = [];
+  const closesOf = new Map<string, DailyClose[]>();
+  let boxError: string | null = null;
   if (allSymbols.length) {
-    const { data: ra } = await supabase
+    const { data: ra, error: raErr } = await supabase
       .from("pullback_rallies")
       .select("symbol,rally_id,atr20,start_date,peak_date,start_low,peak")
       .in("symbol", allSymbols);
+    if (raErr) boxError = `rallies_query_failed ${raErr.message}`;
     for (const x of (ra || []) as any[]) {
       rallyOf.set(`${x.symbol}|${x.rally_id}`, {
         atr20: Number(x.atr20),
@@ -426,10 +658,15 @@ export async function getPullbackWatchList(): Promise<{
         .select("symbol,rally_id,type,date")
         .in("symbol", symbols)
         .order("date", { ascending: false });
+      const evOf = new Map<string, { symbol: string; rally_id: string; type: string; date: string }[]>();
       for (const e of (ev || []) as { symbol: string; rally_id: string; type: string; date: string }[]) {
-        const row = list.find((r) => r.symbol === e.symbol);
-        if (!row || row.rally_id !== e.rally_id) continue;
-        if (!latestEvent.has(e.symbol)) latestEvent.set(e.symbol, { type: e.type, date: e.date });
+        evOf.set(e.symbol, [...(evOf.get(e.symbol) ?? []), e]);
+      }
+      // 고점 갱신일의 rebreak·box_break 는 갱신 전 구간에 붙는다 — 지금 구간 고점일 이후의 다른 구간 사건도 본다(55 리뷰)
+      for (const row of list) {
+        const cur = rallyOf.get(`${row.symbol}|${row.rally_id}`);
+        const picked = pickLatestEvent(evOf.get(row.symbol) ?? [], { rallyId: row.rally_id, peakDate: cur?.peakDate ?? null });
+        if (picked) latestEvent.set(row.symbol, picked);
       }
       const captureDates = [...new Set(list.map((r) => r.last_capture_date).filter(Boolean))] as string[];
       if (captureDates.length) {
@@ -460,6 +697,34 @@ export async function getPullbackWatchList(): Promise<{
       history.get(h.symbol)!.set(h.date, { state: h.state, depth: num(h.depth), close: Number(h.close) });
     }
     savedDates = [...new Set(((hist || []) as any[]).map((h) => h.date as string))].sort();
+
+    // 박스용 저장 종가(55) — 오늘·전날 목록이 가리키는 상승 구간 고점 중 가장 이른 날부터
+    const listPeaks = [...list, ...prevList]
+      .map((r) => rallyOf.get(`${r.symbol}|${r.rally_id}`)?.peakDate)
+      .filter(Boolean) as string[];
+    if (!boxError && !calendar.includes(date)) boxError = "calendar_unavailable";
+    if (!boxError && listPeaks.length) {
+      try {
+        const closeRows = await fetchAllRows<{ symbol: string; trade_date: string; close: number }>((a, b) =>
+          supabase
+            .from("stock_trajectory")
+            .select("symbol,trade_date,close")
+            .in("symbol", allSymbols)
+            .gte("trade_date", listPeaks.sort()[0])
+            .lte("trade_date", date)
+            .order("symbol", { ascending: true })
+            .order("trade_date", { ascending: true })
+            .order("discovery_date", { ascending: true })
+            .range(a, b)
+        );
+        const bySym = new Map<string, typeof closeRows>();
+        for (const c of closeRows) bySym.set(c.symbol, [...(bySym.get(c.symbol) ?? []), c]);
+        for (const [sym, rowsOf] of bySym) closesOf.set(sym, closesByDate(rowsOf).closes);
+      } catch (e) {
+        boxError = `closes_query_failed ${(e as Error)?.message || e}`;
+      }
+    }
+    if (boxError) console.warn("[Pullback] 박스 계산 조회 실패 — 박스는 unavailable, 전날 비교 생략:", boxError);
   }
 
   const daysSince = (d: string | null | undefined, ref: string) => {
@@ -483,9 +748,22 @@ export async function getPullbackWatchList(): Promise<{
     for (let i = upTo.length - 1; i >= 0 && own?.has(upTo[i]); i--) closes.unshift(own.get(upTo[i])!.close);
     const peakDays = daysSince(rally?.peakDate, ref);
     const captureDays = daysSince(r.last_capture_date, ref);
-    const stopLoss = stopLossNote(pullbackLow, triggers);
+    // 박스는 기준일 전날까지(57): 기준일 종가는 상단과 비교만 한다 — runPullbackWatch 의 box_break(firstBoxBreak)와 같은 날 같은 상단.
+    // 전날 행도 그날 기준으로 다시 계산한다 — 그날 화면에 보였을 박스로 묶음 변화를 비교한다
+    // 조회 실패나 상승 구간 행 없음은 "형성 중"이 아니라 unavailable 이다(55 리뷰)
+    const refIdx = calendar.indexOf(ref);
+    const ownCloses = closesOf.get(r.symbol) ?? [];
+    let box: { status: BoxStatus; high: number | null; low: number | null; days: number } =
+      rally && !boxError && refIdx > 0
+        ? priceBox(ownCloses, calendar, rally.peakDate, calendar[refIdx - 1])
+        : { status: "unavailable", high: null, low: null, days: 0 };
+    const refClose = ownCloses.find((c) => c.date === ref)?.close;
+    // 기준일 종가가 없거나 불일치면 돌파 여부를 알 수 없다 — box_break 와 같이 보류한다
+    if (box.status === "ok" && refClose === undefined) box = { status: "incomplete", high: null, low: null, days: box.days };
+    const boxBreakToday = box.status === "ok" && refClose! > box.high!;
+    const stopLoss = stopLossNote(box, triggers);
     const tags = watchTags({ peakDays, captureDays, closes });
-    return { pullbackHigh, pullbackLow, close, rally, atr20, triggers, peakDays, captureDays, stopLoss, tags, group: watchGroup(tags, stopLoss) };
+    return { pullbackHigh, pullbackLow, close, rally, atr20, triggers, box, boxBreakToday, peakDays, captureDays, stopLoss, tags, group: watchGroup(tags, stopLoss, boxBreakToday) };
   };
 
   const prevGroupOf = new Map(prevDate ? prevList.map((r) => [r.symbol, evaluate(r, prevDate).group] as const) : []);
@@ -509,19 +787,25 @@ export async function getPullbackWatchList(): Promise<{
       close: e.close,
       atr20: e.atr20,
       triggers: e.triggers,
+      boxStatus: e.box.status,
+      boxHigh: e.box.high,
+      boxLow: e.box.low,
+      boxDays: e.box.days,
+      boxBreakToday: e.boxBreakToday,
+      peakBreak: e.pullbackHigh,
       stopLoss: e.stopLoss,
       peakDays: e.peakDays,
       captureDays: e.captureDays,
       tags: e.tags,
       group: e.group,
-      prevGroup: prevDate ? (prevGroupOf.get(r.symbol) ?? null) : undefined,
+      prevGroup: prevDate && !boxError ? (prevGroupOf.get(r.symbol) ?? null) : undefined, // 박스 조회 실패면 비교하지 않는다
       recent: recentDates.filter((d) => own?.has(d)).map((d) => ({ date: d, ...own!.get(d)! })),
       latestEvent: latestEvent.get(r.symbol) ?? null,
     };
   });
 
   const today = new Set(symbols);
-  const change: PullbackWatchChange | null = prevDate
+  const change: PullbackWatchChange | null = prevDate && !boxError
     ? {
         prevDate,
         prevReady: [...prevGroupOf.values()].filter((g) => g === "ready").length,
@@ -537,5 +821,42 @@ export async function getPullbackWatchList(): Promise<{
           })),
       }
     : null;
-  return { date, items, change };
+  const br = await getBreakouts(supabase, date);
+  return { date, items, change, ...(boxError ? { boxError } : {}), ...br };
+}
+
+async function getBreakouts(
+  supabase: NonNullable<ReturnType<typeof getSupabaseAdmin>>,
+  date: string
+): Promise<{ breakouts: PullbackBreakout[] } | { breakoutsError: string }> {
+  const { data: ev, error } = await supabase
+    .from("pullback_events")
+    .select("symbol,rally_id,type,date,close,price,run_at")
+    .in("type", ["rebreak", "box_break"])
+    .gte("run_at", kstDayStartIso(date))
+    .lt("run_at", kstDayStartIso(date, 1));
+  if (error) return { breakoutsError: error.message };
+  const events = (ev || []) as { symbol: string; rally_id: string; type: "rebreak" | "box_break"; date: string; close: number; price: number | null }[];
+  if (!events.length) return { breakouts: [] };
+  const { data: w } = await supabase
+    .from("pullback_watch")
+    .select("symbol,name,state")
+    .eq("date", date)
+    .in("symbol", [...new Set(events.map((e) => e.symbol))]);
+  const watchOf = new Map(((w || []) as { symbol: string; name: string | null; state: WatchState }[]).map((x) => [x.symbol, x]));
+  const rank = (t: string) => EVENT_PRIORITY.indexOf(t as (typeof EVENT_PRIORITY)[number]);
+  const breakouts = events
+    .map((e) => ({
+      symbol: e.symbol,
+      name: watchOf.get(e.symbol)?.name ?? null,
+      type: e.type,
+      date: e.date,
+      rallyId: e.rally_id,
+      close: Number(e.close),
+      price: num(e.price),
+      state: watchOf.get(e.symbol)?.state ?? null,
+      recovered: e.date < date,
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date) || rank(a.type) - rank(b.type) || a.symbol.localeCompare(b.symbol) || a.rallyId.localeCompare(b.rallyId));
+  return { breakouts };
 }

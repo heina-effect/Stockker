@@ -31,6 +31,14 @@ describe("writeDailySnapshot (48)", () => {
     });
   });
 
+  it("저장 실행이 넘긴 눌림 감시 결과 줄(부분 실패 포함)을 pullbackRun 으로 남긴다(55)", async () => {
+    await writeDailySnapshot("20261204", "partial: box_break_error | 대상 1");
+    expect(JSON.parse(h.write.mock.calls[0][1]).pullbackRun).toBe("partial: box_break_error | 대상 1");
+    h.write.mockClear();
+    await writeDailySnapshot("20261204");
+    expect(JSON.parse(h.write.mock.calls[0][1])).not.toHaveProperty("pullbackRun");
+  });
+
   it("눌림 최신 저장일이 다르면 latest 로 적는다", async () => {
     h.watch.mockResolvedValueOnce({ date: "20261203", items: [] });
     expect(await writeDailySnapshot("20261204")).toContain("pullback latest");

@@ -303,6 +303,8 @@ describe("GET /api/screening/overnight — 장중 저장 차단", () => {
     const summary = {
       ok: true, universe: 92, analyzed: 92, todayBarMissing: [], todayBarMismatch: [], todayBarVolumeDiff: [], failed: [],
       todayEvents: { rebound: 2, rebreak: 1 }, kisCalls: 92, durationMs: 33000, writeError: null,
+      written: { watch: 92, rallies: 1, events: 3 },
+      boxBreak: { error: null, held: [], conflicts: [], recovered: [], unconfirmed: [] },
     };
     beforeEach(() => {
       vi.setSystemTime(new Date("2026-10-30T06:41:00Z"));
@@ -343,7 +345,7 @@ describe("GET /api/screening/overnight — 장중 저장 차단", () => {
       expect(r.body.tags).toBe("대상 1");
       expect(h.pullback).toHaveBeenCalledTimes(1);
       expect(h.pullback).toHaveBeenCalledWith({ afterSave: true });
-      expect(r.body.pullback).toMatch(/^ok \| 대상 92 계산 92 .*오늘 사건 3 /);
+      expect(r.body.pullback).toMatch(/^ok \| 대상 92 계산 92 .*오늘 사건 3 저장 3 /);
       expect(isSaveRunInProgress()).toBe(false);
     });
 
@@ -389,6 +391,14 @@ describe("GET /api/screening/overnight — 장중 저장 차단", () => {
       expect(r.status).toBe(200);
       expect(r.body.persisted).toBe(true);
       expect(r.body.pullback).toMatch(/^failed: write_error/);
+    });
+
+    it("box_break 만 실패하면 partial 로 남기고 스냅샷에도 그 줄을 넘긴다(55)", async () => {
+      h.pullback.mockResolvedValueOnce({ ...summary, ok: false, boxBreak: { error: "box_break_write_failed 23514", held: [{ symbol: "x", reason: "missing_close", date: "20261029" }], conflicts: [], recovered: [], unconfirmed: [] } });
+      const r = await call("?save=1");
+      expect(r.status).toBe(200);
+      expect(r.body.pullback).toMatch(/^partial: box_break_error \| .*box_break 보류 1 불일치 0 재처리 0 근거없음 0$/);
+      expect(h.snapshot).toHaveBeenCalledWith("20261030", r.body.pullback);
     });
 
     it("저장 요청이 아니면 돌지 않고 응답에도 싣지 않는다", async () => {

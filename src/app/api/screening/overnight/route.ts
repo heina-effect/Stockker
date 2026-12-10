@@ -113,10 +113,17 @@ async function runPullbackAfterSave(saveOk: boolean, skipReason: string): Promis
     const events = Object.values(s.todayEvents).reduce((a, b) => a + b, 0);
     const line =
       `대상 ${s.universe} 계산 ${s.analyzed} 오늘 봉 없음 ${s.todayBarMissing.length} 불일치 ${s.todayBarMismatch.length} ` +
-      `거래량 차이 ${s.todayBarVolumeDiff.length} 실패 ${s.failed.length} / 오늘 사건 ${events} / KIS ${s.kisCalls}회 ${s.durationMs}ms`;
-    if (!s.ok) {
+      `거래량 차이 ${s.todayBarVolumeDiff.length} 실패 ${s.failed.length} / 오늘 사건 ${events} 저장 ${s.written?.events ?? 0} / KIS ${s.kisCalls}회 ${s.durationMs}ms` +
+      // 저장·재처리는 실제 삽입된 행 수(55 재리뷰). 근거없음 = 지난 돌파인데 실패·보류 기록이 없어 넣지 않은 수
+      ` / box_break 보류 ${s.boxBreak.held.length} 불일치 ${s.boxBreak.conflicts.length} 재처리 ${s.boxBreak.recovered.length} 근거없음 ${s.boxBreak.unconfirmed.length}`;
+    if (s.writeError) {
       console.error(`[Overnight API] Pullback — 저장 실패 ${s.writeError} | ${line}`);
       return `failed: write_error | ${line}`;
+    }
+    // box_break 만 실패(55) — 스냅샷·다른 사건은 저장됐다. 022 미적용이면 CHECK 위반. 다음 실행이 재처리한다
+    if (s.boxBreak.error) {
+      console.error(`[Overnight API] Pullback — 부분 실패 ${s.boxBreak.error} | ${line}`);
+      return `partial: box_break_error | ${line}`;
     }
     console.log(`[Overnight API] Pullback — ok | ${line}`);
     return `ok | ${line}`;
@@ -999,7 +1006,7 @@ async function runScreening(req: Request, scope: CacheScope) {
         console.error("[Overnight API] Tags — 실패:", (e as Error)?.message || e);
       }
       // 일일 스냅샷 파일(48) — 태그·관찰 다음. 실패해도 저장 결과는 그대로다(writeDailySnapshot 이 예외를 삼킨다)
-      console.log(`[Overnight API] Daily snapshot — ${await writeDailySnapshot(todayKeyForTags)}`);
+      console.log(`[Overnight API] Daily snapshot — ${await writeDailySnapshot(todayKeyForTags, pullback)}`);
     }
     const withRecapture = <T extends { symbol: string }>(s: T) => ({
       ...s,
