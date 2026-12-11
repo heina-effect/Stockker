@@ -68,7 +68,11 @@ describe("getPullbackWatchList (48)", () => {
         { symbol: "000001", rally_id: "20261120-20261123", atr20: 50, start_date: "20261120", peak_date: "20261123", start_low: 900, peak: 1200 },
         { symbol: "000002", rally_id: "20261113-20261120", atr20: 200, start_date: "20261113", peak_date: "20261120", start_low: 800, peak: 1200 },
       ],
-      pullback_events: [{ symbol: "000001", rally_id: "20261120-20261123", type: "level_touch_23.6", date: "20261201" }],
+      pullback_events: [
+        { symbol: "000001", rally_id: "20261120-20261123", type: "level_touch_23.6", date: "20261201" },
+        // 000002 는 저장 실행이 11-30 box_break(기준가 = 그 전날까지 박스 상단 1060)를 기록했다
+        { symbol: "000002", rally_id: "20261113-20261120", type: "box_break", date: "20261130", price: 1060 },
+      ],
       // 박스용 저장 종가(55). 000001 고점 11-23 → 박스는 11-25 부터, 000002 고점 11-20 → 11-24 부터
       // 000001 은 같은 날 발굴일별 행이 둘(12-04), 종가가 같아 하나로 본다
       stock_trajectory: [
@@ -116,9 +120,9 @@ describe("getPullbackWatchList (48)", () => {
 
     expect(b.lastCapture).toEqual({ date: "20261120", price: null, classification: "exclude" });
     expect(b.peakDays).toBe(10);
-    // 000002 박스(11-24 부터 1060·1050·1050·1045)는 11-30 종가 1090 이 처음 넘었다(B). 박스는 B 전날까지로 고정 —
-    // 그 뒤 12-03 저장 없음은 고정 박스와 무관하다. 오늘 1040 은 고정 상단 이하(박스 안 복귀)지만 대기로 돌아가지 않는다(57-B)
-    expect({ boxStatus: b.boxStatus, boxHigh: b.boxHigh, boxLow: b.boxLow, boxDays: b.boxDays, boxBreakToday: b.boxBreakToday, boxBreak: b.boxBreak }).toEqual({ boxStatus: "ok", boxHigh: 1060, boxLow: 1045, boxDays: 4, boxBreakToday: false, boxBreak: { date: "20261130", days: 4 } });
+    // 000002 는 11-30 box_break 사건(기준가 1060)이 저장돼 있다. 상단 = 사건 기준가, 하단 = 11-24~11-27(B 전날) 최저 1045 로 고정 —
+    // 그 뒤 12-03 저장 없음은 고정 박스와 무관하다. 오늘 1040 은 하단 아래(박스 하단 이탈)이고 대기로 돌아가지 않는다(57-C)
+    expect({ boxStatus: b.boxStatus, boxHigh: b.boxHigh, boxLow: b.boxLow, boxDays: b.boxDays, boxBreakToday: b.boxBreakToday, boxBreak: b.boxBreak }).toEqual({ boxStatus: "ok", boxHigh: 1060, boxLow: 1045, boxDays: 4, boxBreakToday: false, boxBreak: { date: "20261130", days: 4, position: "below" } });
     expect(b.close).toBeLessThanOrEqual(b.boxHigh!);
     expect(b.stopLoss).toMatchObject({ price: 1045 });
     expect(b.tags).toEqual(["long_sideways"]);
@@ -159,7 +163,7 @@ describe("getPullbackWatchList (48)", () => {
     expect(a.prevGroup).toBe("ready");
   });
 
-  it("매일 최고 종가를 갱신하면 첫 돌파일(B) 이후 상단은 B 전날까지로 고정, 대기 제외, 돌파 후 N거래일(57-B)", async () => {
+  it("매일 최고 종가를 갱신해도 저장된 사건(B) 이후 상단은 사건 기준가로 고정, 대기 제외, 돌파 후 N거래일(57-C)", async () => {
     // 000001: 박스 구간 11-25 부터 종가가 매일 10씩 오른다(고점 1200 아래라 상태는 pullback). 11-30 이 첫 돌파(B)
     const rising = ["20261125", "20261126", "20261127", "20261130", "20261201", "20261202", "20261203", "20261204"];
     h.tables.stock_trajectory = [
@@ -169,10 +173,11 @@ describe("getPullbackWatchList (48)", () => {
     h.tables.pullback_watch = h.tables.pullback_watch.map((r) =>
       r.symbol === "000001" && rising.includes(r.date) ? { ...r, close: 1000 + rising.indexOf(r.date) * 10 } : r
     );
+    h.tables.pullback_events.push({ symbol: "000001", rally_id: "20261120-20261123", type: "box_break", date: "20261130", price: 1020 });
     const r = await getPullbackWatchList();
     const a = r.items.find((i) => i.symbol === "000001")!;
     // 12-04 기준: B=11-30, 박스는 11-25~11-27 로 고정(상단 1020 = 그 box_break 기준가). 오늘 종가 1070 과 다르다
-    expect({ boxHigh: a.boxHigh, boxLow: a.boxLow, boxDays: a.boxDays, boxBreakToday: a.boxBreakToday, boxBreak: a.boxBreak }).toEqual({ boxHigh: 1020, boxLow: 1000, boxDays: 3, boxBreakToday: false, boxBreak: { date: "20261130", days: 4 } });
+    expect({ boxHigh: a.boxHigh, boxLow: a.boxLow, boxDays: a.boxDays, boxBreakToday: a.boxBreakToday, boxBreak: a.boxBreak }).toEqual({ boxHigh: 1020, boxLow: 1000, boxDays: 3, boxBreakToday: false, boxBreak: { date: "20261130", days: 4, position: "above" } });
     expect(a.close).toBe(1070);
     expect(a.stopLoss).toMatchObject({ price: 1000 });
     expect(a.group).toBe("caution");
@@ -187,18 +192,78 @@ describe("getPullbackWatchList (48)", () => {
     expect(a.prevGroup).toBe("caution");
   });
 
-  it("B 이후 종가가 고정 상단 이하로 돌아와도 박스 안 복귀 표시만 — 대기로 돌아가지 않고 상단도 그대로(57-B)", async () => {
-    // 000001: 11-30 종가 1110 이 상단 1100 첫 돌파, 그 뒤는 박스 안(1090·1080·1070·1060)
-    h.tables.stock_trajectory = h.tables.stock_trajectory.map((x) => (x.symbol === "000001" && x.trade_date === "20261130" ? { ...x, close: 1110 } : x));
+  it.each([
+    [1110, "above"],
+    [1100, "inside"],
+    [1090, "inside"],
+    [1060, "below"],
+  ] as const)("B 이후 오늘 종가 %i → %s — 상단·하단은 그대로, 대기로 돌아가지 않는다(57-C)", async (close, position) => {
+    // 000001: 11-30 종가 1110 이 상단 1100 첫 돌파(사건 기준가 1100). 하단 = 11-25~11-27 최저 1090
+    h.tables.stock_trajectory = h.tables.stock_trajectory.map((x) =>
+      x.symbol === "000001" && x.trade_date === "20261130" ? { ...x, close: 1110 } : x.symbol === "000001" && x.trade_date === "20261204" ? { ...x, close } : x
+    );
+    h.tables.pullback_watch = h.tables.pullback_watch.map((r) => (r.symbol === "000001" && r.date === "20261204" ? { ...r, close } : r));
+    h.tables.pullback_events.push({ symbol: "000001", rally_id: "20261120-20261123", type: "box_break", date: "20261130", price: 1100 });
     const a = (await getPullbackWatchList()).items.find((i) => i.symbol === "000001")!;
-    expect({ boxHigh: a.boxHigh, boxLow: a.boxLow, boxBreak: a.boxBreak, group: a.group }).toEqual({ boxHigh: 1100, boxLow: 1090, boxBreak: { date: "20261130", days: 4 }, group: "caution" });
-    expect(a.close).toBeLessThanOrEqual(a.boxHigh!);
+    expect({ boxHigh: a.boxHigh, boxLow: a.boxLow, boxBreak: a.boxBreak, group: a.group }).toEqual({ boxHigh: 1100, boxLow: 1090, boxBreak: { date: "20261130", days: 4, position }, group: "caution" });
+    expect(a.stopLoss).toMatchObject({ price: 1090 });
     expect(h.writes).toEqual([]); // 목록은 사건을 쓰지 않는다
+  });
+
+  it("과거 종가가 사건 뒤에 바뀌어도 상단은 저장된 사건 기준가, B 는 사건 날짜 그대로(57-C)", async () => {
+    // 사건: 11-30, 기준가 1100. 그 뒤 11-26 종가가 1120 으로 정정돼 다시 계산하면 11-30 은 돌파가 아니게 된다
+    h.tables.stock_trajectory = h.tables.stock_trajectory.map((x) =>
+      x.symbol === "000001" && x.trade_date === "20261130" ? { ...x, close: 1110 } : x.symbol === "000001" && x.trade_date === "20261126" ? { ...x, close: 1120 } : x
+    );
+    h.tables.pullback_events.push({ symbol: "000001", rally_id: "20261120-20261123", type: "box_break", date: "20261130", price: 1100 });
+    const a = (await getPullbackWatchList()).items.find((i) => i.symbol === "000001")!;
+    expect({ boxHigh: a.boxHigh, boxLow: a.boxLow, boxBreak: a.boxBreak }).toEqual({ boxHigh: 1100, boxLow: 1090, boxBreak: { date: "20261130", days: 4, position: "below" } });
+  });
+
+  it("사건 날짜가 기준일 뒤면 그날 기준으로는 돌파가 아니다 — 전날 묶음은 사건 전 규칙(57-C)", async () => {
+    // 오늘(12-04) 사건. 전날(12-03) 평가에는 쓰지 않는다
+    h.tables.pullback_watch = h.tables.pullback_watch.map((r) => (r.symbol === "000001" && r.date === "20261130" ? { ...r, close: 1085 } : r));
+    h.tables.stock_trajectory = h.tables.stock_trajectory.map((x) => (x.symbol === "000001" && x.trade_date === "20261204" ? { ...x, close: 1110 } : x));
+    h.tables.pullback_watch = h.tables.pullback_watch.map((r) => (r.symbol === "000001" && r.date === "20261204" ? { ...r, close: 1110 } : r));
+    h.tables.pullback_events.push({ symbol: "000001", rally_id: "20261120-20261123", type: "box_break", date: "20261204", price: 1100 });
+    const a = (await getPullbackWatchList()).items.find((i) => i.symbol === "000001")!;
+    expect({ boxHigh: a.boxHigh, boxBreakToday: a.boxBreakToday, boxBreak: a.boxBreak, group: a.group }).toEqual({ boxHigh: 1100, boxBreakToday: true, boxBreak: { date: "20261204", days: 0, position: "above" }, group: "caution" });
+    expect(a.prevGroup).toBe("ready");
+  });
+
+  it("종가가 상단을 넘었는데 저장된 사건이 없으면 돌파가 아니라 돌파 확인 안 됨 — 대기에서 빠지고 박스는 기준일 전날까지(57-C)", async () => {
+    h.tables.stock_trajectory = h.tables.stock_trajectory.map((x) => (x.symbol === "000001" && x.trade_date === "20261204" ? { ...x, close: 1110 } : x));
+    h.tables.pullback_watch = h.tables.pullback_watch.map((r) => (r.symbol === "000001" && r.date === "20261204" ? { ...r, close: 1110 } : r));
+    const r = await getPullbackWatchList();
+    const a = r.items.find((i) => i.symbol === "000001")!;
+    expect({ boxStatus: a.boxStatus, boxHigh: a.boxHigh, boxLow: a.boxLow, boxBreak: a.boxBreak, boxBreakToday: a.boxBreakToday, boxBreakUnconfirmed: a.boxBreakUnconfirmed, group: a.group }).toEqual({
+      boxStatus: "ok", boxHigh: 1100, boxLow: 1070, boxBreak: null, boxBreakToday: false, boxBreakUnconfirmed: true, group: "caution",
+    });
+    const { splitWatchGroups } = await import("@/lib/screening/pullback");
+    expect(splitWatchGroups(r.items).ready.map((i) => i.symbol)).not.toContain("000001");
+  });
+
+  it("고정 하단을 구할 수 없으면(B 전날까지 종가 누락) 상단은 사건 기준가로 두고 하단·손절가는 보류(57-C)", async () => {
+    h.tables.stock_trajectory = h.tables.stock_trajectory.filter((x) => !(x.symbol === "000001" && x.trade_date === "20261126"));
+    h.tables.pullback_events.push({ symbol: "000001", rally_id: "20261120-20261123", type: "box_break", date: "20261130", price: 1100 });
+    const a = (await getPullbackWatchList()).items.find((i) => i.symbol === "000001")!;
+    expect({ boxStatus: a.boxStatus, boxHigh: a.boxHigh, boxLow: a.boxLow, stopLoss: a.stopLoss, boxBreak: a.boxBreak, group: a.group }).toEqual({
+      boxStatus: "incomplete", boxHigh: 1100, boxLow: null, stopLoss: null, boxBreak: { date: "20261130", days: 4, position: null }, group: "caution",
+    });
+  });
+
+  it("box_break 사건 조회 실패는 boxError — 박스 unavailable, 돌파로 판단하지 않는다(57-C)", async () => {
+    h.failTable = "pullback_events";
+    const r = await getPullbackWatchList();
+    expect(r.boxError).toMatch(/^box_events_query_failed/);
+    expect(r.items.every((i) => i.boxStatus === "unavailable" && i.boxBreak === null && !i.boxBreakUnconfirmed && i.group === "caution")).toBe(true);
+    expect(r.change).toBeNull();
   });
 
   it("고점을 갱신한 새 상승 구간은 박스·첫 돌파를 처음부터 다시 찾는다(57-B)", async () => {
     // 000001 의 옛 구간(고점 11-23)에서는 11-30 이 돌파지만, 오늘 행은 새 구간(고점 11-27)을 가리킨다
     h.tables.stock_trajectory = h.tables.stock_trajectory.map((x) => (x.symbol === "000001" && x.trade_date === "20261130" ? { ...x, close: 1110 } : x));
+    h.tables.pullback_events.push({ symbol: "000001", rally_id: "20261120-20261123", type: "box_break", date: "20261130", price: 1100 });
     h.tables.pullback_rallies.push({ symbol: "000001", rally_id: "20261124-20261127", atr20: 50, start_date: "20261124", peak_date: "20261127", start_low: 900, peak: 1250 });
     h.tables.pullback_watch = h.tables.pullback_watch.map((r) => (r.symbol === "000001" && r.date === "20261204" ? { ...r, rally_id: "20261124-20261127" } : r));
     const a = (await getPullbackWatchList()).items.find((i) => i.symbol === "000001")!;
@@ -209,7 +274,7 @@ describe("getPullbackWatchList (48)", () => {
   it("감시 저장 뒤 궤적 종가가 바뀌어 pullback_watch.close 와 다르면 보류 — 표시 종가는 궤적 종가(57-B)", async () => {
     h.tables.stock_trajectory = h.tables.stock_trajectory.map((x) => (x.symbol === "000001" && x.trade_date === "20261204" ? { ...x, close: 1101 } : x));
     const a = (await getPullbackWatchList()).items.find((i) => i.symbol === "000001")!;
-    expect({ boxStatus: a.boxStatus, boxHigh: a.boxHigh, boxBreak: a.boxBreak, boxBreakToday: a.boxBreakToday, stopLoss: a.stopLoss, group: a.group }).toEqual({ boxStatus: "incomplete", boxHigh: null, boxBreak: null, boxBreakToday: false, stopLoss: null, group: "caution" });
+    expect({ boxStatus: a.boxStatus, boxHigh: a.boxHigh, boxBreak: a.boxBreak, boxBreakToday: a.boxBreakToday, boxBreakUnconfirmed: a.boxBreakUnconfirmed, stopLoss: a.stopLoss, group: a.group }).toEqual({ boxStatus: "incomplete", boxHigh: null, boxBreak: null, boxBreakToday: false, boxBreakUnconfirmed: false, stopLoss: null, group: "caution" });
     expect(a.close).toBe(1101);
   });
 
@@ -223,7 +288,8 @@ describe("getPullbackWatchList (48)", () => {
     h.tables.stock_trajectory = h.tables.stock_trajectory.filter((r) => r.symbol !== "000002" || r.trade_date < "20261126");
     const r = await getPullbackWatchList();
     const b = r.items.find((i) => i.symbol === "000002")!;
-    expect({ boxStatus: b.boxStatus, boxHigh: b.boxHigh, boxLow: b.boxLow, boxDays: b.boxDays, stopLoss: b.stopLoss }).toEqual({ boxStatus: "incomplete", boxHigh: null, boxLow: null, boxDays: 2, stopLoss: null });
+    // 000002 는 11-30 사건이 있어 상단은 사건 기준가로 남고, 하단(B 전날까지)만 보류된다(57-C)
+    expect({ boxStatus: b.boxStatus, boxHigh: b.boxHigh, boxLow: b.boxLow, boxDays: b.boxDays, stopLoss: b.stopLoss }).toEqual({ boxStatus: "incomplete", boxHigh: 1060, boxLow: null, boxDays: 2, stopLoss: null });
     expect(b.peakBreak).toBe(1100);
     expect(b.group).toBe("caution");
   });

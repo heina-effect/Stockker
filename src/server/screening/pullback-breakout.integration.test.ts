@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // 고점 갱신일 통합 시나리오(55 재리뷰): 저장 실행(runPullbackWatch)이 메모리 DB 에 쓰고, 같은 DB 를 목록(getPullbackWatchList)과
 // 일일 스냅샷(buildDailySnapshot)이 읽는다. 고점을 갱신한 종목은 rally 상태라 재돌파 대기 목록에서 빠지지만,
 // 그날 갱신 전 구간에 붙은 rebreak·box_break 는 breakouts 로 화면·스냅샷에 남아야 한다.
-const h = vi.hoisted(() => ({ db: {} as Record<string, any[]>, daily: vi.fn(), ledger: [] as any[], today: "20260210" }));
+const h = vi.hoisted(() => ({ db: {} as Record<string, any[]>, daily: vi.fn(), ledger: [] as any[], today: "20260210", failBoxWrite: false }));
 
 vi.mock("@/server/kis/rest-client", () => ({ getDomesticStockDailyAdjustedRecent: h.daily }));
 vi.mock("@/server/screening/storage", () => ({ formatKSTDateCompact: () => h.today }));
@@ -51,6 +51,11 @@ vi.mock("@/lib/supabase/client", () => ({
         limit: (n: number) => ((lim = n), q),
         range: (a: number, b: number) => ((range = [a, b]), q),
         upsert: (rows: any[], opts: { ignoreDuplicates?: boolean }) => {
+          // 022 미적용 등으로 box_break 행만 거절되는 경우(57-C)
+          if (h.failBoxWrite && table === "pullback_events" && rows.some((r) => r.type === "box_break")) {
+            const res = { data: null, error: { code: "23514", message: "violates check constraint" } };
+            return { select: async () => res, then: (resolve: (v: unknown) => void) => resolve(res) };
+          }
           const key = (r: any) => PK[table].map((c) => r[c]).join("|");
           const t = (h.db[table] ??= []);
           const fresh: any[] = [];
@@ -107,6 +112,7 @@ describe("고점 갱신일 돌파 사건 — 저장 실행 → 목록 → 일일
     vi.setSystemTime(new Date("2026-02-10T06:43:00Z")); // 15:43 KST — run_at 이 그 저장일에 든다
     h.ledger = [];
     h.today = "20260210";
+    h.failBoxWrite = false;
   });
   afterEach(() => vi.useRealTimers());
 
@@ -158,7 +164,7 @@ describe("고점 갱신일 돌파 사건 — 저장 실행 → 목록 → 일일
     await runPullbackWatch({ now: new Date("2026-02-10T06:43:00Z"), afterSave: true });
     const dayB = await getPullbackWatchList();
     const snapB = await buildDailySnapshot("20260210");
-    expect(dayB.items[0]).toMatchObject({ boxHigh: 1080, boxBreakToday: true, boxBreak: { date: "20260210", days: 0 } });
+    expect(dayB.items[0]).toMatchObject({ boxHigh: 1080, boxBreakToday: true, boxBreak: { date: "20260210", days: 0, position: "above" } });
 
     // B+1(02-11): 종가 1088 은 고정 상단 1080 위, 고가 1092 < 고점 1100 이라 같은 구간 그대로
     const next = "20260211";
@@ -179,11 +185,28 @@ describe("고점 갱신일 돌파 사건 — 저장 실행 → 목록 → 일일
     expect(dayB1.date).toBe(next);
     const it1 = dayB1.items[0];
     expect({ boxHigh: it1.boxHigh, boxLow: it1.boxLow, close: it1.close, boxBreakToday: it1.boxBreakToday, boxBreak: it1.boxBreak, group: it1.group }).toEqual({
-      boxHigh: 1080, boxLow: 1070, close: 1088, boxBreakToday: false, boxBreak: { date: "20260210", days: 1 }, group: "caution",
+      boxHigh: 1080, boxLow: 1070, close: 1088, boxBreakToday: false, boxBreak: { date: "20260210", days: 1, position: "above" }, group: "caution",
     });
     expect(it1.prevGroup).toBe("caution"); // 전날(B)도 같은 규칙으로 주의
     for (const snap of [snapB, snapB1]) expect(snap.pullback.items[0].boxHigh).toBe(h.db.pullback_events.find((e) => e.type === "box_break")!.price);
-    expect(snapB1.pullback.items[0]).toMatchObject({ boxBreak: { date: "20260210", days: 1 } });
+    expect(snapB1.pullback.items[0]).toMatchObject({ boxBreak: { date: "20260210", days: 1, position: "above" } });
+  });
+
+  it("box_break 저장이 실패하면 목록·스냅샷은 돌파로 보지 않고 돌파 확인 안 됨으로 주의에 둔다(57-C)", async () => {
+    scenario({ o: 1076, hi: 1095, lo: 1074, c: 1085, v: 3000 });
+    h.failBoxWrite = true;
+    const run = await runPullbackWatch({ now: new Date("2026-02-10T06:43:00Z"), afterSave: true });
+    expect(run.boxBreak.error).toContain("box_break_write_failed");
+    expect(h.db.pullback_events.filter((e) => e.type === "box_break")).toEqual([]);
+
+    const list = await getPullbackWatchList();
+    const it0 = list.items[0];
+    expect({ boxHigh: it0.boxHigh, boxBreak: it0.boxBreak, boxBreakToday: it0.boxBreakToday, boxBreakUnconfirmed: it0.boxBreakUnconfirmed, group: it0.group }).toEqual({
+      boxHigh: 1080, boxBreak: null, boxBreakToday: false, boxBreakUnconfirmed: true, group: "caution",
+    });
+    expect(splitWatchGroups(list.items).ready).toEqual([]);
+    const snap = await buildDailySnapshot("20260210");
+    expect(snap.pullback.items[0]).toMatchObject({ boxBreak: null, boxBreakUnconfirmed: true, group: "caution" });
   });
 
   it("다음 날 목록의 최근 사건은 지금 구간 고점일 사건으로 갱신 전 구간의 rebreak 를 보인다", async () => {

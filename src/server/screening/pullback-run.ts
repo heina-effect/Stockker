@@ -513,15 +513,19 @@ export interface PullbackWatchItem {
   // 다음 거래일 가격 알림용. 거래량 조건은 담기지 않는다
   triggers: { rebound: number; reboundPct: number; peakBreak: number; peakBreakPct: number } | null;
   // 종가 박스(55): 고점 +2 거래일부터 기준일 전날까지 저장 종가의 최고·최저(57 — box_break 판정과 같은 박스). boxStatus 가 ok 일 때만 상단·하단이 있다
-  // forming = 전날까지 구간 3거래일 미만, incomplete = 구간·기준일에 종가 누락·불일치(보류), unavailable = 달력·종가·상승 구간 조회 실패
-  // 기준일 저장 종가는 박스에 넣지 않고 상단과 비교만 한다 — 넘으면 boxBreakToday(대기에서 빠져 주의 맨 앞)
+  // forming = 전날까지 구간 3거래일 미만, incomplete = 구간·기준일에 종가 누락·불일치(보류), unavailable = 달력·종가·상승 구간·사건 조회 실패
+  // 기준일 저장 종가는 박스에 넣지 않고 상단과 비교만 한다
+  // 돌파 뒤 incomplete 는 상단(사건 기준가)만 있고 하단·손절가가 없다
   boxStatus: BoxStatus;
   boxHigh: number | null;
   boxLow: number | null;
   boxDays: number;
-  boxBreakToday: boolean; // 기준일이 이 구간 첫 box_break 날(B)
-  // 이 구간 첫 box_break(57-B). days = B 부터 기준일까지 거래일 수(0 = 오늘). 있으면 박스는 B 전날까지로 고정, 대기에서 제외
-  boxBreak: { date: string; days: number } | null;
+  boxBreakToday: boolean; // 기준일이 저장된 box_break 사건 날(B)
+  // 저장된 box_break 사건(57-C, 유일한 기준). days = B 부터 기준일까지 거래일 수(0 = 오늘). 있으면 대기에서 제외.
+  // position = 기준일 종가가 고정 박스의 어디인지(above 상단 초과 · inside 박스 안 복귀 · below 하단 이탈), 박스 보류면 null
+  boxBreak: { date: string; days: number; position: "above" | "inside" | "below" | null } | null;
+  // 종가가 박스 상단을 넘었는데 저장된 사건이 없음(사건 저장 실패·보류 등) — 돌파로 보지 않지만 대기에서도 뺀다(57-C)
+  boxBreakUnconfirmed: boolean;
   peakBreak: number | null; // 고점 돌파가(옛 A·재돌파 기준가) = 눌림 최고가. rebreak 사건 기준과 같다
   stopLoss: ReturnType<typeof stopLossNote>; // 손절가 = 박스 하단, 폭 = 박스 상단 대비(55). 박스 없으면 null
   peakDays: number | null; // 고점 후 경과 거래일. 달력에 없으면 null
@@ -639,6 +643,7 @@ export async function getPullbackWatchList(): Promise<{
   let calendar: string[] = [];
   const closesOf = new Map<string, DailyClose[]>();
   let boxError: string | null = null;
+  const boxEventOf = new Map<string, { date: string; price: number | null }>(); // symbol|rally_id → box_break
   if (allSymbols.length) {
     const { data: ra, error: raErr } = await supabase
       .from("pullback_rallies")
@@ -653,6 +658,16 @@ export async function getPullbackWatchList(): Promise<{
         startLow: Number(x.start_low),
         peak: Number(x.peak),
       });
+    }
+    // 저장된 box_break(57-C) — 목록은 돌파일을 다시 찾지 않고 이 사건만 기준으로 쓴다. 구간당 하나(저장 실행이 보장)
+    const { data: bb, error: bbErr } = await supabase
+      .from("pullback_events")
+      .select("symbol,rally_id,date,price")
+      .eq("type", "box_break")
+      .in("symbol", allSymbols);
+    if (bbErr && !boxError) boxError = `box_events_query_failed ${bbErr.message}`;
+    for (const e of (bb || []) as { symbol: string; rally_id: string; date: string; price: number | null }[]) {
+      boxEventOf.set(`${e.symbol}|${e.rally_id}`, { date: e.date, price: num(e.price) });
     }
     if (symbols.length) {
       const { data: ev } = await supabase
@@ -751,40 +766,46 @@ export async function getPullbackWatchList(): Promise<{
     for (let i = upTo.length - 1; i >= 0 && own?.has(upTo[i]); i--) closes.unshift(own.get(upTo[i])!.close);
     const peakDays = daysSince(rally?.peakDate, ref);
     const captureDays = daysSince(r.last_capture_date, ref);
-    // 박스(57-B): 이 상승 구간의 첫 box_break 날짜 B 를 저장 실행과 같은 firstBoxBreak 로 찾는다.
-    //  - 돌파 전: 고점 +2 ~ 기준일 전날 박스. 기준일 종가는 상단과 비교만 한다
-    //  - B 이후(B 포함): 고점 +2 ~ B 전날로 고정 — 상단은 그 box_break 사건 기준가와 같다. B 당일만 오늘 박스 돌파
-    // 고점을 갱신하면 rally_id·고점일이 바뀌어 새 구간에서 처음부터 다시 찾는다. 전날 행도 같은 규칙으로 그날 기준을 계산한다.
+    // 박스(57-C): 저장된 box_break 사건이 유일한 돌파 기준이다. 목록은 종가로 돌파일을 다시 찾지 않는다(과거 종가 정정과 어긋나지 않게).
+    //  - 사건 없음(또는 사건 날짜가 기준일 뒤): 고점 +2 ~ 기준일 전날 박스. 기준일 종가는 상단과 비교만 하고, 넘어도 돌파가 아니라 "돌파 확인 안 됨"
+    //  - 사건 있음: B = 사건 날짜, 상단 = 사건 기준가로 고정, 하단 = 고점 +2 ~ B 전날 박스 하단. 하단을 못 구하면 보류(하단·손절가 없음)
+    // 고점을 갱신하면 rally_id 가 바뀌어 새 구간 사건을 본다. 전날 행도 같은 규칙으로 그날 기준을 계산한다.
     // 조회 실패나 상승 구간 행 없음은 "형성 중"이 아니라 unavailable 이다(55 리뷰)
     const refIdx = calendar.indexOf(ref);
     const ownCloses = closesOf.get(r.symbol) ?? [];
     const refClose = ownCloses.find((c) => c.date === ref)?.close;
-    // 종가 칸·정렬·종가 대비 %·돌파 판정은 같은 궤적 저장 종가를 쓴다
+    // 종가 칸·정렬·종가 대비 %·박스 위치는 같은 궤적 저장 종가를 쓴다
     const close = refClose ?? watchClose;
     const unavailable = { status: "unavailable" as const, high: null, low: null, days: 0 };
     let box: { status: BoxStatus; high: number | null; low: number | null; days: number } = unavailable;
-    let boxBreak: { date: string; days: number } | null = null;
+    let boxBreak: PullbackWatchItem["boxBreak"] = null;
+    const ev = boxEventOf.get(`${r.symbol}|${r.rally_id}`);
+    const event = ev && ev.date <= ref ? ev : null;
     if (rally && !boxError && refIdx > 0) {
-      const brk = firstBoxBreak(ownCloses, calendar, rally.peakDate, ref);
-      if (brk.status === "break") {
-        box = priceBox(ownCloses, calendar, rally.peakDate, calendar[calendar.indexOf(brk.date) - 1]);
-        boxBreak = { date: brk.date, days: refIdx - calendar.indexOf(brk.date) };
-      } else {
+      const bIdx = event ? calendar.indexOf(event.date) : -1;
+      if (event && bIdx >= 0) {
+        const fixed = bIdx > 0 ? priceBox(ownCloses, calendar, rally.peakDate, calendar[bIdx - 1]) : null;
+        box = fixed?.status === "ok" && event.price !== null
+          ? { status: "ok", high: event.price, low: fixed.low, days: fixed.days }
+          : { status: "incomplete", high: event.price, low: null, days: fixed?.days ?? 0 };
+        boxBreak = { date: event.date, days: refIdx - bIdx, position: null };
+      } else if (!event) {
         box = priceBox(ownCloses, calendar, rally.peakDate, calendar[refIdx - 1]);
-        if (brk.status === "held" && box.status === "ok") box = { status: "incomplete", high: null, low: null, days: box.days };
-        if (brk.status === "unavailable") box = unavailable;
       }
+      // 사건 날짜가 달력에 없으면(달력 자료 누락) 박스를 정할 수 없다 — unavailable 그대로
     }
-    // 기준일 궤적 종가가 없거나, 감시 저장 당시 종가(pullback_watch.close)와 다르면 표시와 판정이 어긋난다 — 보류
+    // 기준일 궤적 종가가 없거나, 감시 저장 당시 종가(pullback_watch.close)와 다르면 표시와 비교가 어긋난다 — 보류(사건 상단은 남긴다)
     if (box.status === "ok" && (refClose === undefined || refClose !== watchClose)) {
-      box = { status: "incomplete", high: null, low: null, days: box.days };
-      boxBreak = null;
+      box = { status: "incomplete", high: boxBreak ? box.high : null, low: null, days: box.days };
     }
-    if (box.status !== "ok") boxBreak = null;
+    if (boxBreak && box.status === "ok") {
+      boxBreak.position = close > box.high! ? "above" : close >= box.low! ? "inside" : "below";
+    }
+    const boxBreakUnconfirmed = !boxBreak && box.status === "ok" && close > box.high!;
     const boxBreakToday = boxBreak?.days === 0;
     const stopLoss = stopLossNote(box, triggers);
     const tags = watchTags({ peakDays, captureDays, closes });
-    return { pullbackHigh, pullbackLow, close, rally, atr20, triggers, box, boxBreak, boxBreakToday, peakDays, captureDays, stopLoss, tags, group: watchGroup(tags, stopLoss, boxBreak !== null) };
+    return { pullbackHigh, pullbackLow, close, rally, atr20, triggers, box, boxBreak, boxBreakToday, boxBreakUnconfirmed, peakDays, captureDays, stopLoss, tags, group: watchGroup(tags, stopLoss, boxBreak !== null || boxBreakUnconfirmed) };
   };
 
   const prevGroupOf = new Map(prevDate ? prevList.map((r) => [r.symbol, evaluate(r, prevDate).group] as const) : []);
@@ -814,6 +835,7 @@ export async function getPullbackWatchList(): Promise<{
       boxDays: e.box.days,
       boxBreakToday: e.boxBreakToday,
       boxBreak: e.boxBreak,
+      boxBreakUnconfirmed: e.boxBreakUnconfirmed,
       peakBreak: e.pullbackHigh,
       stopLoss: e.stopLoss,
       peakDays: e.peakDays,

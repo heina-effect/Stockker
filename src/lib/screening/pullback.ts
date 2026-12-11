@@ -482,7 +482,7 @@ export const WATCH_NOTE = {
 } as const;
 
 // "이미 A 위"는 넣지 않는다 — A(고점 돌파가)가 오늘 봉을 포함한 눌림 구간 최고가라 종가가 A 를 넘을 수 없다(48 확인).
-// 박스는 기준일 전날까지(돌파 뒤에는 돌파 전날까지 고정)라 종가가 상단을 넘을 수 있다 — 꼬리표가 아니라 boxBreak 로 따로 다룬다(57-B)
+// 박스는 기준일 전날까지(돌파 뒤에는 돌파 전날까지 고정)라 종가가 상단을 넘을 수 있다 — 꼬리표가 아니라 boxBreak·boxBreakUnconfirmed 로 따로 다룬다(57-C)
 export type WatchTag = "long_sideways" | "falling" | "stale_capture";
 
 /** 박스가 없으면 null — 손절가를 정할 수 없고, 그 종목은 주의로 간다(watchGroup). */
@@ -520,8 +520,9 @@ export function watchTags(s: {
 /**
  * 재돌파 대기 묶음(49). 표시 순서만 정한다 — 판정·사건 기준과 무관.
  * ready(대기) = 박스 있음(stopLoss 가 있음) 그리고 꼬리표 없음 그리고 손절 폭 큼 아님 그리고 박스 돌파 전. 나머지는 caution(주의).
- * 박스가 없으면(형성 중) 주의다(55). 이 상승 구간에서 박스를 한 번 돌파했으면(57-B, 첫 box_break 날 이후) 더는 대기가 아니다 —
+ * 박스가 없으면(형성 중) 주의다(55). 이 상승 구간에 저장된 box_break 사건이 있으면(57-C, 사건 날 이후) 더는 대기가 아니다 —
  * 주의 맨 앞에 "오늘 박스 돌파" 또는 "돌파 후 N거래일"로 보인다. 박스 안으로 돌아와도 다시 대기가 되지 않는다.
+ * 종가가 상단을 넘었는데 사건이 없으면(돌파 확인 안 됨) 돌파는 아니지만 대기에서도 빼 같은 자리에 둔다.
  */
 export type WatchGroup = "ready" | "caution";
 const CAUTION_ORDER = ["box_break", "falling", "long_sideways", "stale_capture", "wide_stop", "box_forming"] as const;
@@ -536,11 +537,12 @@ type Sortable = {
   boxHigh: number | null;
   close: number;
   boxBreak?: { days: number } | null;
+  boxBreakUnconfirmed?: boolean;
   prevGroup?: WatchGroup | null;
 };
 
 function cautionRank(it: Sortable): number {
-  const flags: string[] = [...(it.boxBreak ? ["box_break"] : []), ...it.tags, ...(it.stopLoss?.wide ? ["wide_stop"] : []), ...(it.stopLoss ? [] : ["box_forming"])];
+  const flags: string[] = [...(it.boxBreak || it.boxBreakUnconfirmed ? ["box_break"] : []), ...it.tags, ...(it.stopLoss?.wide ? ["wide_stop"] : []), ...(it.stopLoss ? [] : ["box_forming"])];
   return Math.min(...flags.map((f) => CAUTION_ORDER.indexOf(f as (typeof CAUTION_ORDER)[number])).filter((i) => i >= 0), CAUTION_ORDER.length);
 }
 
@@ -552,9 +554,10 @@ const movedFirst = (it: Sortable) => (it.prevGroup === "ready" ? 0 : 1);
  * 그다음 사유 우선순위(박스 돌파 > 하락 지속 > 장기 횡보 > 포착 오래됨 > 손절 폭 큼 > 박스 형성 중), 같으면 박스 상단까지 % 작은 순(박스 없으면 끝).
  */
 export function splitWatchGroups<T extends Sortable>(items: T[]): { ready: T[]; caution: T[] } {
-  const ready = items.filter((it) => watchGroup(it.tags, it.stopLoss, !!it.boxBreak) === "ready").sort((a, b) => boxHighPct(a) - boxHighPct(b));
+  const group = (it: T) => watchGroup(it.tags, it.stopLoss, !!it.boxBreak || !!it.boxBreakUnconfirmed);
+  const ready = items.filter((it) => group(it) === "ready").sort((a, b) => boxHighPct(a) - boxHighPct(b));
   const caution = items
-    .filter((it) => watchGroup(it.tags, it.stopLoss, !!it.boxBreak) === "caution")
+    .filter((it) => group(it) === "caution")
     .sort((a, b) => movedFirst(a) - movedFirst(b) || cautionRank(a) - cautionRank(b) || boxHighPct(a) - boxHighPct(b));
   return { ready, caution };
 }

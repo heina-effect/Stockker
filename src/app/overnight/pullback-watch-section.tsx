@@ -41,14 +41,20 @@ function cautionReasons(it: WatchItem): string[] {
     stale_capture: `마지막 선별 포착 후 ${it.captureDays ?? WATCH_NOTE.staleCaptureDays}거래일${it.captureDays == null ? " 이상" : ""} 지났습니다. 최근 선별 결과에 다시 등장하는지 확인하세요.`,
   };
   const reasons = it.tags.map((tag) => byTag[tag]);
-  // 57-B: 이 구간 첫 박스 돌파 뒤에는 박스를 돌파 전날까지로 고정하고 대기에서 뺀다 — 맨 앞 사유로 보인다
+  // 57-C: 저장된 박스 돌파 사건 뒤에는 박스를 돌파 전날까지로 고정하고 대기에서 뺀다 — 맨 앞 사유로 보인다
   if (it.boxBreak && it.boxHigh != null) {
+    const where =
+      it.boxBreak.position === "inside" ? ` 오늘 종가가 박스 하단 ${won(it.boxLow)} 이상, 상단 이하로 박스 안에 돌아왔습니다.`
+        : it.boxBreak.position === "below" ? ` 오늘 종가가 박스 하단 ${won(it.boxLow)} 아래로 내려가 박스 하단 이탈(손절) 상태입니다.`
+          : "";
     reasons.unshift(
       it.boxBreak.days === 0
         ? `오늘 종가가 박스 상단 ${won(it.boxHigh)}을 넘었습니다. 박스는 오늘 전날까지로 고정되며, 다음 거래일부터 돌파 후 거래일 수를 표시합니다.`
-        : `${mmdd(it.boxBreak.date)} 종가가 박스 상단 ${won(it.boxHigh)}을 넘은 뒤 ${it.boxBreak.days}거래일째입니다. 박스는 돌파 전날까지로 고정했습니다.` +
-            (it.close <= it.boxHigh ? " 오늘 종가가 고정 상단 이하로 박스 안에 돌아왔습니다." : "")
+        : `${mmdd(it.boxBreak.date)} 종가가 박스 상단 ${won(it.boxHigh)}을 넘은 뒤 ${it.boxBreak.days}거래일째입니다. 박스는 돌파 전날까지로 고정했습니다.${where}`
     );
+  }
+  if (it.boxBreakUnconfirmed) {
+    reasons.unshift(`오늘 종가가 박스 상단 ${won(it.boxHigh)}을 넘었지만 저장된 박스 돌파 사건이 없어 돌파로 확인하지 않았습니다. 저장 실행의 box_break 저장 실패·보류 기록을 확인하세요.`);
   }
   if (it.stopLoss?.wide) {
     reasons.push(`박스 상단에서 하단까지 ${pct(it.stopLoss.vsBox)}입니다. 다음 거래일 종가가 박스 하단 ${won(it.stopLoss.price)} 아래로 내려가는지 확인하세요.`);
@@ -65,6 +71,17 @@ function cautionReasons(it: WatchItem): string[] {
   return reasons;
 }
 
+// 박스 상단 칸 아래 줄(57-C). 돌파 뒤 종가 위치: 상단 초과 = 돌파 후 N일, 하단~상단 = 박스 안 복귀, 하단 미만 = 박스 하단 이탈(손절)
+function boxTopNote(it: WatchItem) {
+  if (it.boxBreak) {
+    if (it.boxBreak.days === 0) return "오늘 박스 돌파";
+    const where = { above: "", inside: " · 박스 안 복귀", below: " · 박스 하단 이탈(손절)" } as const;
+    return `돌파 후 ${it.boxBreak.days}일${it.boxBreak.position ? where[it.boxBreak.position] : " · 하단 보류"}`;
+  }
+  if (it.boxBreakUnconfirmed) return "돌파 확인 안 됨";
+  return null;
+}
+
 const mmdd = (d: string | null) => (d ? `${d.slice(4, 6)}/${d.slice(6, 8)}` : "—");
 const won = (v: number | null | undefined) => (v == null ? "—" : `${Math.round(v).toLocaleString()}원`);
 const pct = (v: number) => `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
@@ -74,6 +91,7 @@ const wideOnly = "hidden sm:table-cell";
 
 function Detail({ it }: { it: WatchItem }) {
   const next = nextFibLevel(it);
+  const showPct = it.boxStatus !== "incomplete";
   const rows: [string, string][] = [
     [
       "마지막 포착",
@@ -86,8 +104,9 @@ function Detail({ it }: { it: WatchItem }) {
     ["평소 변동폭 대비 상승폭", `ATR ${it.atrMultiple.toFixed(1)}배`],
     ["상승분을 되돌린 비율", it.depth == null ? "—" : `${(it.depth * 100).toFixed(1)}%`],
     ["다음 되돌림선", next ? `${next.level}% · ${won(next.price)}` : "—"],
-    ["고점 돌파가 · 종가 대비", it.triggers ? `${won(it.triggers.peakBreak)} (${pct(it.triggers.peakBreakPct)})` : won(it.peakBreak)],
-    ["반등 확인가(B) · 종가 대비", it.triggers && !(it.stopLoss?.bHidden ?? it.triggers.rebound >= it.triggers.peakBreak) ? `${won(it.triggers.rebound)} (${pct(it.triggers.reboundPct)})` : "—"],
+    // 보류(incomplete)면 표시 종가(궤적)와 % 계산 종가(감시 저장 당시)가 다를 수 있어 % 를 빼고 가격만 둔다(57-C)
+    ["고점 돌파가 · 종가 대비", it.triggers ? `${won(it.triggers.peakBreak)}${showPct ? ` (${pct(it.triggers.peakBreakPct)})` : ""}` : won(it.peakBreak)],
+    ["반등 확인가(B) · 종가 대비", it.triggers && !(it.stopLoss?.bHidden ?? it.triggers.rebound >= it.triggers.peakBreak) ? `${won(it.triggers.rebound)}${showPct ? ` (${pct(it.triggers.reboundPct)})` : ""}` : "—"],
     ["반등 확인가 대비 손절 폭", it.stopLoss?.vsB == null ? "—" : pct(it.stopLoss.vsB)],
     ["최근 사건", eventLabel(it)],
   ];
@@ -170,13 +189,11 @@ function WatchTable({ items, group }: { items: WatchItem[]; group: "ready" | "ca
                   </td>
                   <td className={`px-1 py-3 sm:px-2 text-right ${wideOnly}`}>{won(it.close)}</td>
                   <td className="px-1 py-3 sm:px-2 text-right align-top">
-                    {it.stopLoss && it.boxHigh != null ? (
+                    {it.boxHigh != null && (it.stopLoss || it.boxBreak) ? (
                       <>
                         <strong className="whitespace-nowrap">{won(it.boxHigh)}</strong>
-                        {it.boxBreak ? (
-                          <span className={`block ${sub}`}>
-                            {it.boxBreak.days === 0 ? "오늘 박스 돌파" : `돌파 후 ${it.boxBreak.days}일${it.close <= it.boxHigh ? " · 박스 안 복귀" : ""}`}
-                          </span>
+                        {boxTopNote(it) ? (
+                          <span className={`block ${sub}`}>{boxTopNote(it)}</span>
                         ) : (
                           <span className={`block ${sub}`}>종가 대비 <SignedValues>{pct((it.boxHigh / it.close - 1) * 100)}</SignedValues></span>
                         )}
@@ -268,7 +285,7 @@ export function PullbackWatchSection() {
       <p className="mt-2 text-sm leading-relaxed text-slate-600 dark:text-zinc-300">
         최근 30거래일에 포착된 종목 중, 한 차례 상승한 뒤 가격이 되밀린 종목을 모았습니다.
         대기 종목은 다음 거래일 종가가 표의 박스 상단(고점 이틀 뒤부터 기록된 종가의 최고값)을 넘는지 관찰합니다.
-        박스를 한 번 넘은 종목은 박스를 돌파 전날까지로 고정하고 주의로 옮깁니다.
+        저장된 박스 돌파 사건이 있는 종목은 박스를 돌파 전날까지로 고정하고 주의로 옮깁니다.
       </p>
       <div className="mt-5">
         {failed ? (
@@ -372,7 +389,7 @@ export function PullbackWatchSection() {
       <details className="mt-5 border-t border-slate-200 pt-3 dark:border-zinc-800">
         <summary className="cursor-pointer py-1 text-sm font-semibold text-indigo-700 dark:text-indigo-300">가격과 주의 표시 읽는 법</summary>
         <dl className="mt-3 grid gap-4 text-sm leading-relaxed text-slate-600 dark:text-zinc-300 sm:grid-cols-2">
-          <div><dt className="font-bold">박스 상단과 하단</dt><dd>고점 이틀 뒤 거래일부터 기준일 전날까지 저장된 종가의 최고값과 최저값입니다. 기준일 종가는 박스에 넣지 않고 상단과 비교만 합니다. 이 상승 구간에서 처음 상단을 넘은 날부터는 박스를 그 전날까지로 고정하고(상단 = 박스 돌파 사건 기준가), 대기에서 빼 주의 맨 앞에 오늘 박스 돌파 또는 돌파 후 거래일 수로 표시합니다. 그 뒤 종가가 고정 상단 이하로 내려오면 박스 안 복귀로만 표시하고 사건은 추가하지 않습니다. 고점을 갱신하면 새 상승 구간에서 처음부터 다시 계산합니다. 감시 저장 뒤 궤적 종가가 바뀌어 저장 당시 종가와 다르면 박스 판정을 보류합니다. 박스는 종가로 근사한 추정값이며 장중 고가·저가는 반영하지 않습니다. 종가가 {PRICE_BOX.minDays}거래일 미만이면 박스 형성 중으로 표시하고 주의로 분류합니다. 하단은 손절 폭을 비교하는 참고 가격이며, 상단보다 {Math.abs(WATCH_NOTE.wideStopPct)}% 넘게 낮으면 주의 사유로 표시합니다. 펼치면 고점 다음날부터의 장중 최고가인 고점 돌파가도 볼 수 있습니다.</dd></div>
+          <div><dt className="font-bold">박스 상단과 하단</dt><dd>고점 이틀 뒤 거래일부터 기준일 전날까지 저장된 종가의 최고값과 최저값입니다. 기준일 종가는 박스에 넣지 않고 상단과 비교만 합니다. 저장 실행이 이 상승 구간의 박스 돌파 사건을 기록한 날부터는 상단을 그 사건 기준가로, 하단을 돌파 전날까지의 최저 종가로 고정하고, 대기에서 빼 주의 맨 앞에 오늘 박스 돌파 또는 돌파 후 거래일 수로 표시합니다. 그 뒤 종가가 하단 이상·상단 이하면 박스 안 복귀, 하단 아래면 박스 하단 이탈(손절)로 표시하며 사건은 추가하지 않습니다. 종가가 상단을 넘었는데 저장된 사건이 없으면 돌파 확인 안 됨으로 주의에 둡니다. 고점을 갱신하면 새 상승 구간에서 처음부터 다시 계산합니다. 감시 저장 뒤 궤적 종가가 바뀌어 저장 당시 종가와 다르면 박스 판정을 보류하고 펼침의 종가 대비 %도 숨깁니다. 박스는 종가로 근사한 추정값이며 장중 고가·저가는 반영하지 않습니다. 종가가 {PRICE_BOX.minDays}거래일 미만이면 박스 형성 중으로 표시하고 주의로 분류합니다. 하단은 손절 폭을 비교하는 참고 가격이며, 상단보다 {Math.abs(WATCH_NOTE.wideStopPct)}% 넘게 낮으면 주의 사유로 표시합니다. 펼치면 고점 다음날부터의 장중 최고가인 고점 돌파가도 볼 수 있습니다.</dd></div>
           <div><dt className="font-bold">반등 확인가(B)</dt><dd>눌림 최저가에 20봉 평균 변동폭(ATR) 하나를 더한 가격입니다. 종가가 이 가격 이상이고 거래량이 눌림 평균의 {PULLBACK_CRITERIA.reboundVolumeMultiple}배 이상일 때 반등으로 기록합니다. B가 고점 돌파가 이상이면 별도로 표시하지 않습니다.</dd></div>
           <div><dt className="font-bold">상승폭과 되돌림</dt><dd>상승폭은 상승 시작 전 20봉의 평균 변동폭과 비교합니다. 되돌림은 상승분 중 고점에서 눌림 최저가까지 반납한 비율입니다. 종목명을 펼치면 가격과 저장일별 기록을 볼 수 있습니다.</dd></div>
           <div><dt className="font-bold">주의 조건과 목록 변화</dt><dd>최근 저장일 종가가 {WATCH_NOTE.fallingSavedDays}번 연속 하락하거나, 고점 이후 {WATCH_NOTE.longSidewaysDays}거래일 또는 포착 이후 {WATCH_NOTE.staleCaptureDays}거래일 이상 지나면 표시합니다. 주의 목록은 직전 저장일에 대기였던 종목부터 보여줍니다.</dd></div>
