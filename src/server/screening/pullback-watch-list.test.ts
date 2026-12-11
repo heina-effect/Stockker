@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // 재돌파 대기 목록 읽기(48). 테이블별 가짜 행으로 마지막 포착·손절·꼬리표·이력이 맞게 붙는지, 읽기만 하는지 본다.
-const h = vi.hoisted(() => ({ tables: {} as Record<string, any[]>, writes: [] as string[], kis: vi.fn(), calendar: [] as string[], failTable: "" }));
+const h = vi.hoisted(() => ({ tables: {} as Record<string, any[]>, writes: [] as string[], kis: vi.fn(), calendar: [] as string[], failTable: "", failPage: null as { table: string; from: number } | null }));
 
 vi.mock("@/server/kis/rest-client", () => ({ getDomesticStockDailyAdjustedRecent: h.kis }));
 vi.mock("@/server/screening/storage", () => ({ formatKSTDateCompact: () => "20261204" }));
@@ -13,6 +13,7 @@ vi.mock("@/lib/supabase/client", () => ({
     from(table: string) {
       let rows = [...(h.tables[table] ?? [])];
       let lim = Infinity;
+      let page: [number, number] | null = null;
       const write = (m: string) => async () => (h.writes.push(`${table}.${m}`), { error: null });
       const q: any = {
         select: () => q,
@@ -23,13 +24,18 @@ vi.mock("@/lib/supabase/client", () => ({
         lte: (c: string, v: string) => ((rows = rows.filter((r) => r[c] <= v)), q),
         order: (c: string, o?: { ascending?: boolean }) => ((rows = rows.sort((a, b) => (o?.ascending === false ? -1 : 1) * String(a[c]).localeCompare(String(b[c])))), q),
         limit: (n: number) => ((lim = n), q),
-        range: () => q,
+        range: (a: number, b: number) => ((page = [a, b]), q),
         insert: write("insert"),
         update: write("update"),
         upsert: write("upsert"),
         delete: write("delete"),
+        // PostgREST 처럼 range 가 없으면 응답은 1,000행에서 잘린다(max-rows)
         then: (resolve: (v: unknown) => void) =>
-          resolve(table === h.failTable ? { data: null, error: { message: "timeout" } } : { data: rows.slice(0, lim), error: null }),
+          resolve(
+            table === h.failTable || (h.failPage?.table === table && page?.[0] === h.failPage.from)
+              ? { data: null, error: { message: "timeout" } }
+              : { data: page ? rows.slice(page[0], page[1] + 1) : rows.slice(0, Math.min(lim, 1000)), error: null }
+          ),
       };
       return q;
     },
@@ -47,6 +53,7 @@ const watch = (date: string, symbol: string, close: number, over: object = {}) =
 describe("getPullbackWatchList (48)", () => {
   beforeEach(() => {
     h.failTable = "";
+    h.failPage = null;
     h.writes = [];
     h.calendar = D;
     h.tables = {
@@ -250,6 +257,30 @@ describe("getPullbackWatchList (48)", () => {
     expect({ boxStatus: a.boxStatus, boxHigh: a.boxHigh, boxLow: a.boxLow, stopLoss: a.stopLoss, boxBreak: a.boxBreak, group: a.group }).toEqual({
       boxStatus: "incomplete", boxHigh: 1100, boxLow: null, stopLoss: null, boxBreak: { date: "20261130", days: 4, position: null }, group: "caution",
     });
+  });
+
+  // 000002 의 실제 사건(11-30) 앞에 정렬되는 다른 구간 box_break 1,000행 — 실제 사건은 두 번째 페이지에 있다
+  const fillBoxEvents = () => {
+    h.tables.pullback_events.unshift(
+      ...Array.from({ length: 1000 }, (_, i) => ({ symbol: "000002", rally_id: `1${String(i).padStart(7, "0")}-x`, type: "box_break", date: "20250101", price: 1 }))
+    );
+  };
+
+  it("box_break 사건이 응답 상한(1,000행)을 넘어도 다음 페이지까지 읽어 돌파를 놓치지 않는다(57-C 리뷰 P1)", async () => {
+    fillBoxEvents();
+    const r = await getPullbackWatchList();
+    expect(r.boxError).toBeUndefined();
+    const b = r.items.find((i) => i.symbol === "000002")!;
+    expect({ boxHigh: b.boxHigh, boxBreak: b.boxBreak, group: b.group }).toEqual({ boxHigh: 1060, boxBreak: { date: "20261130", days: 4, position: "below" }, group: "caution" });
+  });
+
+  it("box_break 사건 둘째 페이지 조회가 실패하면 첫 페이지만 쓰지 않고 boxError — 대기로 들어가지 않는다(57-C 리뷰 P1)", async () => {
+    fillBoxEvents();
+    h.failPage = { table: "pullback_events", from: 1000 };
+    const r = await getPullbackWatchList();
+    expect(r.boxError).toMatch(/^box_events_query_failed/);
+    expect(r.items.every((i) => i.boxStatus === "unavailable" && i.boxBreak === null && i.group === "caution")).toBe(true);
+    expect(r.change).toBeNull();
   });
 
   it("box_break 사건 조회 실패는 boxError — 박스 unavailable, 돌파로 판단하지 않는다(57-C)", async () => {

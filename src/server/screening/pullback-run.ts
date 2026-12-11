@@ -660,14 +660,22 @@ export async function getPullbackWatchList(): Promise<{
       });
     }
     // 저장된 box_break(57-C) — 목록은 돌파일을 다시 찾지 않고 이 사건만 기준으로 쓴다. 구간당 하나(저장 실행이 보장)
-    const { data: bb, error: bbErr } = await supabase
-      .from("pullback_events")
-      .select("symbol,rally_id,date,price")
-      .eq("type", "box_break")
-      .in("symbol", allSymbols);
-    if (bbErr && !boxError) boxError = `box_events_query_failed ${bbErr.message}`;
-    for (const e of (bb || []) as { symbol: string; rally_id: string; date: string; price: number | null }[]) {
-      boxEventOf.set(`${e.symbol}|${e.rally_id}`, { date: e.date, price: num(e.price) });
+    // 응답 상한에 잘리면 사건을 놓친 종목이 대기로 들어가므로 전부 페이지로 받고, 어느 페이지든 실패하면 boxError(57-C 리뷰 P1)
+    try {
+      const bb = await fetchAllRows<{ symbol: string; rally_id: string; date: string; price: number | null }>((a, b) =>
+        supabase
+          .from("pullback_events")
+          .select("symbol,rally_id,date,price")
+          .eq("type", "box_break")
+          .in("symbol", allSymbols)
+          .order("symbol", { ascending: true })
+          .order("rally_id", { ascending: true })
+          .range(a, b)
+      );
+      for (const e of bb) boxEventOf.set(`${e.symbol}|${e.rally_id}`, { date: e.date, price: num(e.price) });
+    } catch (e) {
+      boxEventOf.clear();
+      if (!boxError) boxError = `box_events_query_failed ${(e as Error)?.message || e}`;
     }
     if (symbols.length) {
       const { data: ev } = await supabase
