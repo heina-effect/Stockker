@@ -4,7 +4,7 @@ import { kisConfig } from "@/server/kis/config";
 import { getDomesticStockDailyAround } from "@/server/kis/rest-client";
 import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { warnEntryDay0Mismatches } from "@/server/screening/entry-invariant";
-import { TRACKING_WINDOW_DAYS_AFTER } from "@/server/screening/trajectory-update";
+import { TRACKING_WINDOW_DAYS_AFTER } from "@/lib/screening/tracking-types";
 import { withRateLimitRetry } from "@/server/screening/rate-limit-retry";
 
 export const runtime = "nodejs";

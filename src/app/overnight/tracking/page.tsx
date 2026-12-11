@@ -14,125 +14,23 @@ import {
   type QuantBreakdownRow,
 } from "@/lib/screening/quant-breakdown";
 import { kstClock } from "@/lib/screening/saved-result";
-
-type Verdict = "stopLoss" | "hold" | "neutral" | "watching";
-
-// stage: 추적 종료 재설계(2026-09-11) — 경과일은 "현재 관찰 사이클" entryDate 기준.
-// primary(0~10일): 매매 판단 유효기간, 기본 4컬럼 칸반에 노출. secondary(11~30일): 결과 관찰
-// 기간(판단 대상 아님), 기본 화면에서는 숨고 검색으로만. ended(30일 초과): 완전 종료, 검색으로만.
-type TrackingStage = "primary" | "secondary" | "ended";
-
-interface CorporateActionInfo {
-  symbol: string;
-  date: string;
-  flngClsCode: string;
-}
+import {
+  QUANT_SIGNAL_FRESH_DAYS,
+  TRACKING_WINDOW_DAYS_AFTER,
+  type QuantSignalItem,
+  type QuantSignalStats,
+  type LegacySample,
+  type TrackingItem,
+  type TrackingResponse,
+  type TrackingStage,
+  type Verdict,
+} from "@/lib/screening/tracking-types";
 
 const CORPORATE_ACTION_NOTICE = "자본변동 발생 — 수익률 계산 불가";
 const corporateAdjustmentNotice = (label: string) => `자본변동 보정(${label}, DART 공시 기준)`;
 
-interface TrackingItem {
-  symbol: string;
-  name: string;
-  discoveryDate: string; // YYYYMMDD — 현재 관찰 사이클의 entryDate
-  daysAfter: number; // 현재 관찰 사이클 entryDate로부터 경과 거래일수
-  entryClose: number; // 포착가 (현재 관찰 사이클 entryDate 종가)
-  currentClose: number;
-  returnPct: number | null; // 예상수익률 (현재 관찰 사이클 포착가 대비). 비율 미확인 자본변동이 끼면 null
-  verdict: Verdict | null; // 현재 관찰 사이클 기준 판정. 비율 미확인 자본변동이 끼면 null
-  corporateAction: CorporateActionInfo | null;
-  corporateAdjustmentLabel: string | null; // 있으면 수익률·판정이 자본변동 보정값
-  isFavorite: boolean;
-  captureCount: number; // 현재 관찰 사이클 내 포착(재등장) 횟수
-  captureDates: string[]; // 포착일 목록(현재 사이클), 오름차순
-  captureHistory: { date: string; entryClose: number }[]; // 포착일+그날 진입가(현재 사이클), 오름차순
-  maxReturnPct: number | null; // 현재 사이클 포착가 대비 이후 최고 등락률(MFE)
-  minReturnPct: number | null; // 현재 사이클 포착가 대비 이후 최저 등락률(MAE)
-  stage: TrackingStage;
-  cycleNumber: number; // 이 종목의 몇 번째 관찰 사이클인지(1부터)
-  priorCycleCount: number; // 이전에 완전 종료된(30일 초과 후 리셋된) 사이클 수
-  priorCycleEntryDates: string[]; // 이전 사이클들의 시작일(entryDate) 목록, 오름차순
-}
-
-// 퀀트 신호 트래커 전용 항목 — 전체 관찰 칸반(TrackingItem/verdict)과 완전히 분리된 별도 체계.
-// group==="pending"(신호 발생 후 3일 미만): 아직 verdict 없음, RSI·거래량만 표시.
-// group==="result"(3일 이상 경과): 3일차 확정 수익률 + 현재까지 최고수익률을 표시. daysAfter가
-// 얼마든 이 트랙에 영구히 남는다(4컬럼처럼 15영업일 지나도 사라지지 않음).
-interface QuantSignalItem {
-  symbol: string;
-  name: string;
-  discoveryDate: string; // 퀀트 신호가 뜬 그 발굴일(= 최초 포착일과 다를 수 있음, 재등장 시점 신호)
-  daysAfter: number; // 그 발굴일로부터 경과 거래일수
-  rsi14: number | null;
-  volumeRatio: number | null;
-  entryClose: number;
-  currentClose: number;
-  group: "pending" | "result";
-  day3ReturnPct: number | null; // ±10% 보유/손절 판정 지표(3일 규칙). exitDay3Pct와 값은 정의상 동일
-  maxReturnSoFarPct: number | null; // 참고용(낙관적) — 실현 아님. 계산 창 0~10일(2026-09-18 축소)
-  minReturnSoFarPct: number | null; // maxReturnSoFarPct와 동일 창의 최저(표시 전용, 판정 무관)
-  // ── 청산 규칙별 수익률(2026-10-20) — 카드·표·헤드라인이 모두 exitDay3Pct 하나를 주 기준으로 쓴다 ──
-  exitDay3Pct: number | null; // 3거래일차 종가 청산(사후 정보 없음) — 주 기준
-  exitDay3NetPct: number | null; // exitDay3Pct에서 왕복 비용 차감
-  exitStop10Pct: number | null; // day1~3 중 종가 -10% 이하면 그날 청산, 없으면 day3 청산
-  peakReturnPct: number | null; // 최고점 청산 상한(종전 realizedReturnPct, 식 동일) — 사후에만 알 수 있어 실현 불가
-  endDate: string | null; // daysAfter>=10 도달 시: day10 시점 거래일(종료일자, 고정값)
-  endClose: number | null; // daysAfter>=10 도달 시: day10 시점 종가(종료가, 고정값)
-  endReturnPct: number | null; // = exitDay10Pct(관측 종료일 종가 청산) — 테이블 "10일차(%)" 참고 컬럼
-  haltStartDaysAfter: number | null; // 거래정지 시작 시점(표시 전용 — "거래정지 구간 제외 후 관찰 중" 문구에 사용)
-  isValidForStats: boolean;
-  elapsedTradingDays: number; // 발견일로부터 경과 거래일(정지일 포함, 거래일 캘린더 기준)
-  // 관찰 종료(2026-10-30 통일) = day3 종가 존재(헤드라인 n과 같은 집합), 또는 거래정지로
-  // day3 종가 없이 경과 거래일이 추적 상한(32)을 넘은 건(haltIncomplete, 통계 제외).
-  observationEnded: boolean;
-  haltIncomplete: boolean;
-  isRecentlyActive: boolean; // 관찰 지속성 보조표시(참고용) — daysAfter<30이면 항상 false(변경 없음)
-  recentRecapture: { date: string; status: "notMet" | "unknown" } | null; // 신호일 이후 재포착 이력(표시용, 판정과 무관)
-  corporateAction: CorporateActionInfo | null; // 계산 구간 안의 비율 미확인 자본변동 — 수익률이 전부 null, 통계 제외
-  corporateAdjustmentLabel: string | null; // 있으면 수익률이 자본변동 보정값
-  volumeBasis: string; // 판정에 쓴 거래량비 정의
-  judgedAt: string; // 판정 시각
-  duplicateOf: string | null; // 보유 구간이 겹친 집계 건의 발굴일. 목록에만 있고 집계에서 빠진다
-}
-
-// 재구성 표본 — 판정 기록과 겹치지 않는 옛 A트랙 건. 값은 스냅샷의 고정값이다
-interface LegacySample {
-  items: { symbol: string; name: string; discoveryDate: string; exitDay3Pct: number | null }[];
-  stats: ExitStats;
-  netExpectancy: number;
-}
-
-interface QuantSignalStats {
-  totalCount: number;
-  resultCount: number; // = exitDay3 통계의 n(day3 종가 존재 건)
-  observingExcludedCount: number; // 관측 중(day3 미도달)으로 통계에서 제외된 건수
-  haltIncompleteCount: number; // 거래정지로 관측 미완 종료 — 통계 제외
-  corporateActionExcludedCount: number; // 비율 미확인 자본변동 — 통계 제외
-  roundTripCostPct: number; // 왕복 비용 가정치(감사용으로 그대로 노출)
-  stopLossThresholdPct: number;
-  avgDay3ReturnPct: number | null;
-  avgMaxReturnSoFarPct: number | null;
-  exitDay3: ExitStats; // [주] 3일차 종가 청산
-  exitDay3Net: ExitStats; // 비용 차감 후
-  exitStop10: ExitStats; // 손절 -10% 적용
-  exitDay3Trimmed: ExitStats; // 상·하위 1건 제외(극단값 민감도)
-  peak: ExitStats; // 최고점 청산 상한 — 실현 불가, 참고용
-  sampleSymbolCount: number; // 신뢰도 배지용 — 이벤트(건) 수가 아니라 unique symbol 수
-}
-
 // 표본 부족 경고 기준 — n이 이 값 미만이면 헤드라인에 노이즈 경고를 띄운다(작업지시 2026-10-20).
 const QUANT_MIN_RELIABLE_N = 100;
-
-interface TrackingResponse {
-  ok: boolean;
-  summary: { total: number; stopLoss: number; hold: number; watching: number; corporateActionExcluded: number };
-  stageCounts: { primary: number; secondary: number; ended: number };
-  items: TrackingItem[];
-  quantSignalItems: QuantSignalItem[];
-  quantSignalStats: QuantSignalStats;
-  quantBreakdown: QuantBreakdown;
-  legacySample: LegacySample | null;
-}
 
 const STAGE_LABEL: Record<Exclude<TrackingStage, "primary">, string> = {
   secondary: "결과 관찰 중(판단 대상 아님)",
@@ -450,9 +348,6 @@ function CompactCard({
 // 등락으로 "승"/"패" 딱지를 붙이면 안 된다 — 그래서 배지 색상도 중립(slate)으로 고정한다.
 // 집계 통계(승률/손익비 등)의 "3일차 규칙" 계산 로직(QUANT_SIGNAL_FRESH_DAYS 등)은 이 라벨
 // 교체와 무관하게 그대로 유지된다.
-const QUANT_SIGNAL_FRESH_DAYS_CLIENT = 3;
-// 거래정지로 day3 종가가 안 생기는 건의 관찰 상한 — 서버 TRACKING_WINDOW_DAYS_AFTER와 같은 값(표시 문구용).
-const QUANT_TRACKING_WINDOW_DAYS_CLIENT = 32;
 // 2026-09-18 — "관찰 종료"가 매도 신호로 오인되지 않도록 명시하는 문구. 트레일링 스탑 등 3일차
 // 판정 이후의 청산 규칙은 검증 시도(9/17)했으나 "보유 지속" 표본이 작아 결론을 낼 수
 // 없었다 — 즉 아직 존재하지 않는 규칙. 참고 통계 토글에서 재사용한다.
@@ -491,7 +386,7 @@ function groupQuantItemsBySymbol(items: QuantSignalItem[]): QuantSymbolGroup[] {
 function QuantHistoryRow({ item, showVolumeBasis }: { item: QuantSignalItem; showVolumeBasis: boolean }) {
   // 3 − 경과 거래일. 0 이하면 "N일 후 판단 예정"은 거짓이므로 문구 자체를 내지 않는다(클램프 금지).
   // 관찰 중 건만 들어오면 항상 1~3이지만, 방어적으로 0 이하 분기를 명시한다.
-  const daysLeft = QUANT_SIGNAL_FRESH_DAYS_CLIENT - item.elapsedTradingDays;
+  const daysLeft = QUANT_SIGNAL_FRESH_DAYS - item.elapsedTradingDays;
   return (
     <div className="text-xs text-slate-500 dark:text-zinc-400 py-1.5 border-t border-slate-100 dark:border-zinc-800/80 first:border-t-0 first:pt-0">
       {formatDiscoveryDate(item.discoveryDate)} (D+{item.daysAfter}) · RSI{" "}
@@ -500,7 +395,7 @@ function QuantHistoryRow({ item, showVolumeBasis }: { item: QuantSignalItem; sho
       {item.haltStartDaysAfter != null ? (
         <span className="text-amber-600 dark:text-amber-400">
           {" "}
-          · 거래정지로 3일차 종가 대기 (경과 {item.elapsedTradingDays}거래일, {QUANT_TRACKING_WINDOW_DAYS_CLIENT}거래일 초과 시 관측 미완 종료)
+          · 거래정지로 3일차 종가 대기 (경과 {item.elapsedTradingDays}거래일, {TRACKING_WINDOW_DAYS_AFTER}거래일 초과 시 관측 미완 종료)
         </span>
       ) : daysLeft > 0 ? (
         <span className="text-slate-400 dark:text-zinc-500"> · {daysLeft}일 후 판단 예정</span>

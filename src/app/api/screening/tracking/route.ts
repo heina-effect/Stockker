@@ -3,13 +3,12 @@ import { getSupabaseAdmin } from "@/lib/supabase/client";
 import { formatKSTDateCompact } from "@/server/screening/storage";
 import { fetchAllRows } from "@/server/screening/paginate";
 import { getTradingDaysBetween } from "@/server/screening/trading-calendar";
-import { TRACKING_WINDOW_DAYS_AFTER } from "@/server/screening/trajectory-update";
+import { QUANT_SIGNAL_FRESH_DAYS, TRACKING_WINDOW_DAYS_AFTER, type LegacySample, type QuantSignalItem, type QuantSignalStats, type TrackingItem, type TrackingResponse } from "@/lib/screening/tracking-types";
 import {
   corporateAdjustmentLabel,
   findCorporateActionsInRange,
   lastDateUsedByQuantItem,
   priceAdjustmentFactor,
-  type CorporateAction,
 } from "@/server/screening/corporate-actions";
 import { buildQuantBreakdown, computeExitStats, findDuplicateSignals } from "@/lib/screening/quant-breakdown";
 
@@ -40,10 +39,9 @@ const CYCLE_RESET_DAYS_AFTER = 30;
 //
 // QUANT_SIGNAL_FRESH_DAYS: A 트랙 내에서 "판단 대기"(신호 발생 후 이 값 미만 경과, RSI/거래량만
 // 표시)와 "결과 확인 중"(이 값 이상 경과, 3일차 확정 수익률+현재까지 최고수익률 표시)을 가르는
-// 기준. 여기서 daysAfter는 4컬럼의 "최초 등장" 기준이 아니라, A 선정 조건에 걸린 "그 발굴 건"
+// 기준(값은 tracking-types.ts, 화면과 공유). 여기서 daysAfter는 4컬럼의 "최초 등장" 기준이 아니라, A 선정 조건에 걸린 "그 발굴 건"
 // 자체의 경과일이다(RSI/거래량 조건은 그날의 스냅샷이므로, 그 발굴일로부터 며칠 지났는지가
 // 기준). "3일차 규칙" 승률/손익비/기대값 계산은 이 상수를 그대로 쓰며 이번 변경 대상이 아니다.
-const QUANT_SIGNAL_FRESH_DAYS = 3;
 
 // QUANT_OBSERVATION_END_DAYS_AFTER: A 트랙(퀀트 신호 트래커)의 "관찰 종료" 판정 기준(2026-09-18
 // 수정). 원래 daysAfter>=30(B트랙의 CYCLE_RESET_DAYS_AFTER와 같은 값을 착오로 재사용)이었으나,
@@ -65,8 +63,6 @@ const ROUND_TRIP_COST_PCT = 0.257;
 // 손절 가정 규칙(exitStop10Pct)의 손절선. 종가 기준으로만 판정한다 — 장중 저가 기준은 체결
 // 가정이 불확실해 쓰지 않는다(작업지시 2026-10-20).
 const STOP_LOSS_THRESHOLD_PCT = -10;
-
-type Verdict = "stopLoss" | "hold" | "neutral" | "watching";
 
 export async function GET() {
   const supabase = getSupabaseAdmin();
@@ -286,41 +282,6 @@ export async function GET() {
     }
   }
 
-  interface QuantSignalItem {
-    symbol: string;
-    name: string;
-    discoveryDate: string;
-    daysAfter: number;
-    rsi14: number | null;
-    volumeRatio: number | null;
-    entryClose: number;
-    currentClose: number;
-    group: "pending" | "result"; // pending: daysAfter < 3(판단 대기), result: >= 3(결과 확인 중)
-    day3ReturnPct: number | null; // ±10% 보유/손절 "판정 지표"(3일 규칙). exitDay3Pct와 값은 정의상 동일.
-    maxReturnSoFarPct: number | null; // 2026-09-18: 계산 창을 0~QUANT_OBSERVATION_END_DAYS_AFTER(10)일로 축소
-    minReturnSoFarPct: number | null; // maxReturnSoFarPct와 동일 창의 최솟값(표시 전용, 판정 무관)
-    // ── 청산 규칙별 수익률(2026-10-20 정식화). 모두 entryClose(발굴일 종가) 기준 %. ──
-    exitDay3Pct: number | null; // 조건 없이 3거래일차 종가 청산 — 사후 정보 없음(헤드라인 통계 기준)
-    exitDay3NetPct: number | null; // exitDay3Pct - ROUND_TRIP_COST_PCT(왕복 비용 차감)
-    exitStop10Pct: number | null; // day1~day3 중 종가 -10% 이하 마감일이 있으면 그날 종가 청산, 없으면 day3 종가
-    peakReturnPct: number | null; // 종전 realizedReturnPct를 이름만 바꾼 것(계산식 동일) — 사후 상한선,
-    // day3>=10이면 day3 이후 최고가 청산 가정. 사후에만 알 수 있어 실현 불가(참고 표시 전용).
-    endDate: string | null; // daysAfter>=10 도달 시: day10 시점 거래일(종료일자, 고정값)
-    endClose: number | null; // daysAfter>=10 도달 시: day10 시점 종가(종료가, 고정값)
-    endReturnPct: number | null; // = exitDay10Pct(관측 종료일 종가 청산). 테이블 "10일차(%)" 참고 컬럼
-    haltStartDaysAfter: number | null;
-    isValidForStats: boolean; // 3일차 규칙 평가가 가능한지 여부 (haltStartDaysAfter > 3 또는 null)
-    elapsedTradingDays: number; // 발견일로부터 오늘까지 경과 거래일(정지일 포함, 거래일 캘린더 기준)
-    observationEnded: boolean; // 관찰 종료 = day3 종가 존재, 또는 정지로 미완인 채 경과 거래일이 상한 초과
-    haltIncomplete: boolean; // 거래정지로 day3 종가 없이 상한 초과로 종료된 건(통계 제외, "관측 미완")
-    isRecentlyActive: boolean; // 관찰 지속성 보조표시(§1, 참고용 — 규칙 아님). daysAfter<30이면 항상 false.
-    recentRecapture: { date: string; status: "notMet" | "unknown" } | null; // 신호일 이후 재포착 이력(표시용, 판정과 무관)
-    corporateAction: CorporateAction | null; // 계산 구간 안의 비율 미확인 자본변동 — 있으면 수익률을 내지 않고 통계에서 뺀다
-    corporateAdjustmentLabel: string | null; // 계산 구간 안의 비율 확인 자본변동 — 수익률에 보정을 적용했다는 표시
-    volumeBasis: string; // 판정에 쓴 거래량비 정의(incl_today | excl_today)
-    judgedAt: string; // 판정 시각
-    duplicateOf: string | null; // 보유 구간이 겹친 집계 건의 발굴일. 있으면 목록에만 두고 집계에서 뺀다
-  }
 
   const quantSignalItems: QuantSignalItem[] = [];
   for (const row of quantSignalRows) {
@@ -545,7 +506,7 @@ export async function GET() {
   // 신뢰도 배지용 표본 크기 (승패 검증이 가능한 종목만)
   const quantSignalSampleSymbolCount = new Set(statItems.map((r) => r.symbol)).size;
 
-  const quantSignalStats = {
+  const quantSignalStats: QuantSignalStats = {
     totalCount: quantSignalItems.length,
     resultCount: resultItems.length,
     observingExcludedCount,
@@ -569,11 +530,7 @@ export async function GET() {
   // 재구성 표본 — 판정 기록이 없는 시기를 포함한 옛 A트랙 52건 중 판정 기록과 겹치지 않는 건.
   // 11/6 에 고정한 tracking_item 만 읽고 궤적으로 다시 계산하지 않는다. 임계값을 정한 관측 데이터이거나
   // 판정 기록이 없는 건이라 조건을 검증하는 표본으로 쓸 수 없어 집계도 따로 낸다.
-  let legacySample: {
-    items: { symbol: string; name: string; discoveryDate: string; exitDay3Pct: number | null }[];
-    stats: ReturnType<typeof computeExitStats>;
-    netExpectancy: number;
-  } | null = null;
+  let legacySample: LegacySample | null = null;
   try {
     const judgedKeys = new Set(quantSignalRows.map((r) => `${r.symbol}::${r.discovery_date}`));
     const snapshot = await fetchAllRows<{ symbol: string; name: string; discovery_date: string; tracking_item: { exitDay3Pct: number | null; exitDay3NetPct: number | null } }>((from, to) =>
@@ -608,7 +565,7 @@ export async function GET() {
       quantSignalStats,
       quantBreakdown,
       legacySample,
-    });
+    } satisfies TrackingResponse);
   }
 
   // 2단계: 최초 등장일 중 가장 이른 날짜를 구해, stock_trajectory 조회의 trade_date 하한으로
@@ -720,28 +677,7 @@ export async function GET() {
   // 6단계: symbol별 최종 조합 — 대표 행(진입가/경과일/현재가/판정)은 "가장 최근 관찰 사이클"
   // 기준. 최고/최저 예상수익률도 그 사이클의 entryDate 이후 구간만으로 계산해, 이전 사이클의
   // 가격 변동이 현재 사이클 통계에 섞이지 않게 한다.
-  const items: {
-    symbol: string;
-    name: string;
-    discoveryDate: string;
-    daysAfter: number;
-    entryClose: number;
-    currentClose: number;
-    returnPct: number | null; // 자본변동이 끼면 null
-    verdict: Verdict | null; // 자본변동이 끼면 null
-    corporateAction: CorporateAction | null; // 비율 미확인 자본변동이 끼면 수익률·판정이 null
-    corporateAdjustmentLabel: string | null; // 비율 확인 자본변동을 보정했다는 표시
-    isFavorite: boolean;
-    captureCount: number;
-    captureDates: string[];
-    captureHistory: { date: string; entryClose: number }[];
-    maxReturnPct: number | null;
-    minReturnPct: number | null;
-    stage: "primary" | "secondary" | "ended";
-    cycleNumber: number;
-    priorCycleCount: number;
-    priorCycleEntryDates: string[];
-  }[] = [];
+  const items: TrackingItem[] = [];
 
   for (const symbol of trackedSymbols) {
     const history = historyBySymbol.get(symbol);
@@ -775,7 +711,7 @@ export async function GET() {
     const returnAt = (d: string) => ((adjustedCloseAt(d) - entryBasis) / entryBasis) * 100;
     const returnPct = corporateAction ? null : Number(returnAt(lastAvailableDate).toFixed(2));
 
-    let verdict: Verdict | null;
+    let verdict: TrackingItem["verdict"];
     if (returnPct === null) {
       verdict = null;
     } else if (daysAfter < 2) {
@@ -823,8 +759,8 @@ export async function GET() {
   }
 
   // 정렬은 대표 행(종목) 기준으로 기존 규칙 유지
-  const verdictOrder: Record<Verdict, number> = { stopLoss: 0, hold: 1, neutral: 2, watching: 3 };
-  const orderOf = (v: Verdict | null) => (v === null ? 4 : verdictOrder[v]);
+  const verdictOrder: Record<NonNullable<TrackingItem["verdict"]>, number> = { stopLoss: 0, hold: 1, neutral: 2, watching: 3 };
+  const orderOf = (v: TrackingItem["verdict"]) => (v === null ? 4 : verdictOrder[v]);
   items.sort((a, b) => {
     const vo = orderOf(a.verdict) - orderOf(b.verdict);
     if (vo !== 0) return vo;
@@ -848,5 +784,5 @@ export async function GET() {
     ended: items.filter((i) => i.stage === "ended").length,
   };
 
-  return NextResponse.json({ ok: true, summary, stageCounts, items, quantSignalItems, quantSignalStats, quantBreakdown, legacySample });
+  return NextResponse.json({ ok: true, summary, stageCounts, items, quantSignalItems, quantSignalStats, quantBreakdown, legacySample } satisfies TrackingResponse);
 }

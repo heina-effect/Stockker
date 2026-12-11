@@ -34,7 +34,6 @@ vi.mock("@/server/screening/storage", () => ({ formatKSTDateCompact: () => "2026
 vi.mock("@/server/screening/trading-calendar", () => ({
   getTradingDaysBetween: async () => ["20261102", "20261103", "20261104", "20261105", "20261106"],
 }));
-vi.mock("@/server/screening/trajectory-update", () => ({ TRACKING_WINDOW_DAYS_AFTER: 31 }));
 
 import { GET } from "./route";
 
