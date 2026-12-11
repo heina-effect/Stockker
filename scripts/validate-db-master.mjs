@@ -1,26 +1,13 @@
 import fs from "node:fs";
+import { loadEnvFile } from "./lib/load-env.mjs";
 import { createClient } from "@supabase/supabase-js";
 
-const ENV_PATH = ".env.local";
 const CORP_MASTER_PATH = "src/data/dart/corp-master.json";
 const PAGE_SIZE = 500;
 const UNSUPPORTED_SYMBOLS = new Set([
   "155960",
   "248020",
 ]);
-
-function loadEnvFile() {
-  if (!fs.existsSync(ENV_PATH)) return;
-  const raw = fs.readFileSync(ENV_PATH, "utf8");
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
-    const index = trimmed.indexOf("=");
-    const key = trimmed.slice(0, index).trim();
-    const value = trimmed.slice(index + 1).trim().replace(/^['"]|['"]$/g, "");
-    if (key && process.env[key] === undefined) process.env[key] = value;
-  }
-}
 
 function corpNameBySymbol() {
   const corpMaster = JSON.parse(fs.readFileSync(CORP_MASTER_PATH, "utf8"));

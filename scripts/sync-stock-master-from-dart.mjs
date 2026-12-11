@@ -1,7 +1,7 @@
 import fs from "node:fs";
+import { loadEnvFile } from "./lib/load-env.mjs";
 import { createClient } from "@supabase/supabase-js";
 
-const ENV_PATH = ".env.local";
 const CORP_MASTER_PATH = "src/data/dart/corp-master.json";
 const CHUNK_SIZE = 500;
 const UNSUPPORTED_SYMBOLS = new Set([
@@ -18,19 +18,6 @@ const FRIENDLY_NAMES = {
   "030200": "KT",
   "036570": "엔씨소프트",
 };
-
-function loadEnvFile() {
-  if (!fs.existsSync(ENV_PATH)) return;
-  const raw = fs.readFileSync(ENV_PATH, "utf8");
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#") || !trimmed.includes("=")) continue;
-    const index = trimmed.indexOf("=");
-    const key = trimmed.slice(0, index).trim();
-    const value = trimmed.slice(index + 1).trim().replace(/^['"]|['"]$/g, "");
-    if (key && process.env[key] === undefined) process.env[key] = value;
-  }
-}
 
 function inferMarket(symbol, existingMarket) {
   if (existingMarket === "KOSPI" || existingMarket === "KOSDAQ") return existingMarket;
@@ -64,6 +51,7 @@ async function fetchExistingRows(db) {
     const { data, error } = await db
       .from("stock_master")
       .select("symbol, market, sector_tag, is_active")
+      .order("symbol", { ascending: true }) // 정렬 없는 range 는 페이지 경계에서 행이 중복·누락될 수 있다
       .range(from, from + CHUNK_SIZE - 1);
     if (error) throw new Error(`stock_master 조회 실패: ${error.message}`);
     rows.push(...(data ?? []));
@@ -93,6 +81,7 @@ async function deactivateMissingRows(db, corpSymbols) {
       .select("symbol, market, is_active")
       .eq("is_active", true)
       .in("market", ["KOSPI", "KOSDAQ"])
+      .order("symbol", { ascending: true })
       .range(from, from + CHUNK_SIZE - 1);
     if (error) throw new Error(`비활성 후보 조회 실패: ${error.message}`);
     data.push(...(page ?? []));
