@@ -128,7 +128,7 @@ export function cachedToken(raw, key, now = Date.now()) {
   }
 }
 
-async function readCachedToken(env) {
+export async function readCachedToken(env) {
   let raw;
   if (env.UPSTASH_REDIS_REST_URL && env.UPSTASH_REDIS_REST_TOKEN) {
     const { Redis } = await import("@upstash/redis");

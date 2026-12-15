@@ -304,7 +304,7 @@ export function computeIndicatorSeries(rows: TrajectoryDailyRow[]): IndicatorVal
  *   2) 길이가 충분해도 각 행의 앞쪽 입력이 모자라 계산값이 null인 지표는 기존 값을 유지한다
  *      (day0는 시계열 첫 행이라 히스토리 없이는 어떤 지표도 계산되지 않는다 — 1만으로는 못 막는다).
  */
-const MIN_ROWS_FOR_RECALC = 15; // RSI(14) 계산에 필요한 최소 종가 수(period + 1)
+export const MIN_ROWS_FOR_RECALC = 15; // RSI(14) 계산에 필요한 최소 종가 수(period + 1)
 export async function recalculateIndicatorsForDiscovery(
   supabase: SupabaseAdmin,
   symbol: string,
