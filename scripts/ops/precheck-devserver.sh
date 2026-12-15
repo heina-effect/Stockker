@@ -1,5 +1,6 @@
 #!/bin/bash
 # 15:41 저장 실행 전 개발 서버 점검(60-2). launchd(com.hyuna.stockker.precheck)가 평일 15:30 에 부른다.
+# 설치 위치: ~/stockker-ops/ (macOS 개인정보 보호로 launchd 의 bash 가 ~/Desktop 아래 스크립트를 읽지 못한다 — 2026-12-15 "Operation not permitted")
 # 2026-12-11 저장 실행이 개발 서버 미응답으로 빠졌다 — 그 전에 응답을 보고, 안 되면 서버를 다시 띄운다.
 # 최대 소요: 점검 30초 + 대기 60초 + 재점검 30초 ≈ 2분이라 15:41 전에 끝난다. 점검 경로는 KIS 를 부르지 않는 /latest(저장분 읽기).
 set -u
